@@ -297,7 +297,7 @@ create_ggraph_json <- function(plot_metadata, datadir, settings = internal_setti
             if ("max.cn" %in% colnames(plot_metadata)) {
                 maxcn <- plot_metadata$max.cn
             } else {
-                maxcn <- 100
+                maxcn <- 500
             }
             # sedge.id or other field
             if ("col" %in% names(mcols(ggraph$nodes$gr))) {
@@ -384,7 +384,7 @@ create_allelic_json <- function(plot_metadata, datadir, settings = internal_sett
             if ("max.cn" %in% colnames(plot_metadata)) {
                 maxcn <- plot_metadata$max.cn
             } else {
-                maxcn <- 100
+                maxcn <- 500
             }
             if ("annotation" %in% colnames(plot_metadata)) {
                 annotations <- unlist(plot_metadata$annotation)
