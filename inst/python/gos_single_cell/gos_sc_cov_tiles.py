@@ -17,7 +17,11 @@ cells (server-side aggregation; labelled "mean of N cells"), never a pooled-read
 
 Usage:
   python gos_sc_cov_tiles.py --data <gOS data dir> --patient <P> --settings <gOS settings.json> --out <dir>
-      [--genome hg38] [--groups clades|none] [--cells <file of cell ids, one per line>] [--min-group-cells 5]
+      [--genome hg38] [--groups clades|clone|none] [--cells <file of cell ids, one per line>] [--min-group-cells 5]
+      [--datafiles <datafiles.json>]
+With --datafiles, the report's units are its datafiles rows (patient_id == P, not the patient entry): id = pair, files
+in source_unit || pair, ordered by the report's tree.nwk leaves when they match, else in datafiles order; --groups
+clone makes one server-side row per clone_id (e.g. HG008 clone / graph types, AML patients).
 Writes <out>/<P>/cov_tiles/{index.json, cov_<res>.u16}. Needs numpy + pyarrow (e.g. the alphagenome env); the core
 functions below are numpy-only and tested with synthetic data (tests/test_cov_tiles.py).
 """
@@ -170,7 +174,8 @@ def main(argv=None):
     ap.add_argument("--settings", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--genome", default="hg38")
-    ap.add_argument("--groups", default="clades", choices=["clades", "none"])
+    ap.add_argument("--groups", default="clades", choices=["clades", "clone", "none"])
+    ap.add_argument("--datafiles", default=None)
     ap.add_argument("--cells", default=None)
     ap.add_argument("--min-group-cells", type=int, default=5)
     a = ap.parse_args(argv)
@@ -178,18 +183,30 @@ def main(argv=None):
     settings = json.load(open(a.settings))
     layout = genome_layout(settings["coordinates"]["sets"][a.genome])
     pdir = os.path.join(a.data, a.patient)
-    if a.cells:
+    folder, clone = {}, {}
+    tree = tree_leaves(open(os.path.join(pdir, "tree.nwk")).read()) if os.path.exists(os.path.join(pdir, "tree.nwk")) else []
+    if a.datafiles:
+        recs = [r for r in json.load(open(a.datafiles)) if str(r.get("patient_id")) == a.patient and r.get("entry_type") != "patient" and r.get("pair") is not None]
+        ids = [str(r["pair"]) for r in recs]
+        for r in recs:
+            folder[str(r["pair"])] = str(r.get("source_unit") or r["pair"])
+            if r.get("clone_id") is not None:
+                clone[str(r["pair"])] = str(r["clone_id"])
+        rank = {c: i for i, c in enumerate(tree)}
+        cells = sorted(ids, key=lambda c: (rank.get(c, len(rank)), ids.index(c))) if rank else ids
+    elif a.cells:
         cells = [l.strip() for l in open(a.cells) if l.strip()]
     else:
-        cells = tree_leaves(open(os.path.join(pdir, "tree.nwk")).read())
-    have = [c for c in cells if os.path.exists(os.path.join(a.data, c, "coverage.arrow"))]
+        cells = tree
+    fold = lambda c: folder.get(c, c)
+    have = [c for c in cells if os.path.exists(os.path.join(a.data, fold(c), "coverage.arrow"))]
     print(f"{a.patient}: {len(cells)} cells listed, {len(have)} with coverage.arrow", file=sys.stderr)
     if not have:
         sys.exit("no cell has coverage.arrow")
 
     raw, natives = {}, {}
     for c in have:
-        x, y = read_coverage(os.path.join(a.data, c, "coverage.arrow"))
+        x, y = read_coverage(os.path.join(a.data, fold(c), "coverage.arrow"))
         raw[c] = (x, y)
         natives[c] = native_res(x)
     base = min(v for v in natives.values() if v)
@@ -219,6 +236,22 @@ def main(argv=None):
                 rows[name].append(group_mean([rows[name][i] for i in mi]))
             units.append({"id": gid, "kind": "group", "label": label, "n_cells": len(mi), "native_res": base,
                           "source": f"mean CN of {len(mi)} cells (server-side)"})
+
+    if a.groups == "clone" and clone:
+        idx = {c: i for i, c in enumerate(have)}
+        order = []
+        for c in have:
+            g = clone.get(c)
+            if g is not None and g not in order:
+                order.append(g)
+        for g in order:
+            mi = [idx[c] for c in have if clone.get(c) == g]
+            if len(mi) < a.min_group_cells:
+                continue
+            for name in nb:
+                rows[name].append(group_mean([rows[name][i] for i in mi]))
+            units.append({"id": f"clone:{g}", "kind": "group", "label": g, "n_cells": len(mi), "native_res": base,
+                          "source": f"mean CN of {len(mi)} units (server-side)"})
 
     matrices = {name: np.vstack(rows[name]) for name in nb}
     out_dir = os.path.join(a.out, a.patient, "cov_tiles")
