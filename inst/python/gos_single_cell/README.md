@@ -43,6 +43,7 @@ Verified on 2026-10-19: `/gpfs/commons/groups/imielinski_lab/Software/miniforge3
 | `gos_sc_tert_sv.py` | Mark TERT promoter rearrangements in gOS single-cell filtered.events.json. | data/<P>/filtered.events.json (TERT promoter SV mark) |
 | `gos_sc_tmb_assoc.py` | Cohort TMB associations -> analysis/tmb_assoc/out/tmb_associations.json (copied to _cohort/tmb_associations.json). | data/_cohort/tmb_associations.json |
 | `gos_sc_tmb_clade.py` | Clade-level TMB and its associations -> _cohort/tmb_clade_assoc.json  (unit = tree clade / branch, not cell). | data/_cohort/tmb_clade_assoc.json |
+| `gos_sc_walks_index.py` | Cohort index of ecDNA walks: every name (gOS / curated / figure / peel), per-cell copy stats, status and walk set; optionally adds figure walks with per-cell copies to walks.json (add-only, backup). | data/_cohort/walks_index.json (+ data/<P>/walks.json add-only) |
 | `gos_sc_tree_support.py` | Bootstrap support (Felsenstein bootstrap proportion, FBP, and optionally | tree bootstrap support json for Compare Trees (see header) |
 
 `hotspot_verdicts.js` is the node helper used by allsnv and hotspot_rescue (runs gOS `siteEvidence.js`).
