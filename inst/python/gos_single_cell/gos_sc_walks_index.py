@@ -23,10 +23,14 @@ import argparse
 import ast
 import csv
 import glob
+import sys
 import json
 import os
 import re
 import shutil
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from walk_recurrence import recurrent_filter  # noqa: E402
 import statistics
 import sys
 from datetime import date
@@ -151,6 +155,28 @@ def load_walk_file(path):
     return d, [{k: parse_value(v) for k, v in w.items()} for w in walks]
 
 
+def footprint_bp(nodes):
+    """Genomic footprint of a walk: total length of the union of its segment intervals (each base once, however often visited)."""
+    iv = {}
+    for n in nodes or []:
+        a, b = as_num(n.get("start")), as_num(n.get("end"))
+        if a is None or b is None:
+            continue
+        iv.setdefault(str(n.get("chromosome") or n.get("seqnames") or ""), []).append((min(a, b), max(a, b)))
+    tot = 0
+    for ivs in iv.values():
+        ivs.sort()
+        cs, ce = ivs[0]
+        for a, b in ivs[1:]:
+            if a > ce + 1:
+                tot += ce - cs + 1
+                cs, ce = a, b
+            else:
+                ce = max(ce, b)
+        tot += ce - cs + 1
+    return tot or None
+
+
 def normalize_walk(w):
     nodes = parse_value(w.get("nodes")) or []
     span = as_num(w.get("span"))
@@ -166,6 +192,15 @@ def normalize_walk(w):
         "amp_id": clean(str(w.get("amp_id") or "")),
         "circular": as_bool(w.get("circular")),
         "span": span,
+        # walk footprint: the exporter's span_kb (union over all raw segments) when present, else the union of listed segments
+        "footprint": (as_num(w.get("span_kb")) * 1e3) if as_num(w.get("span_kb")) is not None else footprint_bp(nodes),
+        "n_segments": len(nodes),
+        "nodes_list": nodes,
+        # walk-level copies over ALL fitted cells (the exporter's own fields); the per-row copy stats below use only the cells
+        # mapped onto the report, which can be fewer (e.g. MGH303: 23 fitted cells are not in its canonical report)
+        "walk_total_copies": as_num(w.get("total_cn")),
+        "walk_max_copies": as_num(w.get("max_cn")),
+        "walk_ncells": as_num(w.get("ncells")),
         "n_nodes": as_num(w.get("n_nodes")),
         "coordinates": clean(str(w.get("coordinates") or "")),
         "genes": as_list(w.get("genes")),
@@ -425,6 +460,8 @@ def base_row(tumor, report, canonical, walk_set, w, normals):
         "circular": w["circular"],
         "n_nodes": w["n_nodes"],
         "span_mb": round(w["span"] / 1e6, 3) if w["span"] else None,
+        "footprint_kb": round(w["footprint"] / 1e3, 1) if w.get("footprint") else None,
+        "n_segments": w.get("n_segments"),
         "coordinates": w["coordinates"][:400],
         "genes": w["genes"],
         "driver_genes": w["driver_genes"],
@@ -539,9 +576,17 @@ def build_index(gos_dir, share, add=False, tag=None, log=print):
             normals = normal_cells(datafiles, r)
             for ws, path in walk_sets_of(os.path.join(data, r)):
                 ws_walks = walks_of(r) if ws == "current" else [normalize_walk(w) for w in load_walk_file(path)[1]]
+                rec = recurrent_filter([{"id": w["id"], "circular": w["circular"], "nodes": w.get("nodes_list") or [],
+                                         "ncells": w.get("walk_ncells") if w.get("walk_ncells") is not None else len(w["cells"] or {})}
+                                        for w in ws_walks]) if ws.startswith("regen_") and ws_walks else {}
                 for w in ws_walks or []:
                     any_walks = True
                     row = base_row(t, r, r == srcs[0], ws, w, normals)
+                    row["walk_total_copies"], row["walk_max_copies"] = w.get("walk_total_copies"), w.get("walk_max_copies")
+                    if w["id"] in rec:
+                        st, why, _, _, _ = rec[w["id"]]
+                        row["filter_recurrent"], row["filter_recurrent_reason"] = st, why
+                    row["repeated_loop"] = (w.get("n_segments") or 0) > 100
                     if not w["cells"]:
                         row["n_cells"] = as_num(w.get("ncells"))
                     trows.append(row)
