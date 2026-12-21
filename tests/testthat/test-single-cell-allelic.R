@@ -103,3 +103,28 @@ test_that("male X/Y are flagged hemizygous, PAR-only segments are not", {
     expect_equal(s[seg_id == 3, status], "hemizygous_x")
     expect_false(any(sc_allelic_baf_fix(segs, hets, sex = "female")$segs$hemi))
 })
+
+test_that("sc_allelic_cn_segs calls copy-neutral LOH, keeps total CN and never imputes", {
+    hets <- rbind(sim_sites("1", 0, 6000, f = 0.5, seed = 1), sim_sites("2", 0, 6000, f = 0, seed = 2), sim_sites("3", 0, 6000, f = 0, seed = 3),
+                  sim_sites("4", 0, 6000, f = 0.5, seed = 4), sim_sites("5", 0, 6000, f = 1/3, seed = 5), sim_sites("6", 0, 20, f = 0, seed = 6),
+                  sim_sites("8", 0, 3000, f = 0, seed = 8), sim_sites("8", 3e6, 3000, f = 0.5, seed = 9))
+    segs <- data.table(node_id = 1:10, chr = c(as.character(1:8), "9", "X"), start = 1, end = 7e6, cn = c(2, 2, 1, 1, 3, 2, 2, 2, 0, 1))
+    r <- sc_allelic_cn_segs(segs, hets, sex = "male"); s <- r$segs
+    expect_equal(s$cn, segs$cn); expect_equal(s$node_id, segs$node_id)
+    expect_equal(s$allelic_status, c("het", "loh", "hemizygous", "total_conflict", "het", "not_assessable", "not_assessable", "mixed", "cn0", "hemizygous_xy"))
+    expect_equal(s$cn_minor, c(1L, 0L, 0L, NA, 1L, NA, NA, NA, 0L, 0L))
+    z <- s[!is.na(cn_minor)]; expect_true(all(z$cn_minor + z$cn_major == z$cn))
+    expect_equal(s$allelic_reason[7], "no het sites with 2 or more reads")
+    expect_equal(c(s$minor_lo[6], s$minor_hi[6]), c(0L, 1L))
+})
+
+test_that("sc_allelic_cn_segs without het counts reports not assessable, not LOH", {
+    s <- sc_allelic_cn_segs(data.table(chr = c("1", "2"), start = 1, end = 1e6, cn = c(2, 1)), NULL)$segs
+    expect_equal(s$allelic_status, c("not_assessable", "hemizygous_untested")); expect_true(is.na(s$cn_minor[1]))
+})
+
+test_that("sc_allelic_cn_segs never calls LOH above max_loh_cn", {
+    hets <- rbind(sim_sites("1", 0, 6000, f = 0.5), sim_sites("2", 0, 6000, f = 0, seed = 2))
+    s <- sc_allelic_cn_segs(data.table(chr = c("1", "2"), start = 1, end = 7e6, cn = c(2, 6)), hets)$segs
+    expect_true(is.na(s$cn_minor[2])); expect_equal(c(s$minor_lo[2], s$minor_hi[2]), 0:1)
+})

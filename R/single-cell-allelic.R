@@ -375,3 +375,152 @@ sc_allelic_fix_gg <- function(gg, hets, ...) {
     gg$nodes$mark(cn = cn, baf_fix = ann, hemizygous = !is.na(hemi) & hemi)
     list(gg = gg, segs = res$segs, params = res$params)
 }
+
+#' @name sc_allelic_cn_segs
+#' @title sc_allelic_cn_segs
+#' @description
+#'
+#' Minor and major CN for total-CN segments (e.g. the gCells segs table), from
+#' the cell's own germline het-SNP reads. Total CN is an input and is returned
+#' untouched: this function never changes `cn`. Candidate states are the
+#' integers minor = 0..floor(cn/2); each is scored with the PTA dropout model
+#' (see the header of this file) and the log-likelihoods are scaled by
+#' independent bins / sites. A minor CN is only reported when every other
+#' candidate is worse by more than llr_min; otherwise cn_minor and cn_major are
+#' NA and minor_lo / minor_hi give the range the reads allow. Nothing is
+#' imputed from neighbors, other cells, the tree or a cell label.
+#'
+#' The dropout parameters are fitted per cell on its autosomal CN 2 segments
+#' (CN 4 when CN 2 holds too few sites), dropping the segments that themselves
+#' look like LOH.
+#'
+#' allelic_status: het, loh (cn >= 2, minor 0), hemizygous (cn 1, reads agree),
+#' hemizygous_untested (cn 1, minor 0 by arithmetic, reads not informative),
+#' total_conflict (reads contradict the total CN: both alleles at cn 1, or a
+#' minor fraction no integer split of cn explains), mixed (part LOH, part het),
+#' ambiguous (more than one split fits), high_cn (cn > max_cn), cn0,
+#' hemizygous_xy (male X/Y outside the PARs), not_assessable (reason in
+#' allelic_reason).
+#'
+#' @param segs data.table with chr, start, end, cn (integer total CN); other columns are kept
+#' @param hets data.table(chr, pos, ref, alt) from sc_read_het_counts()
+#' @param sex "female", "male" or "unknown" (X/Y not assessable when unknown)
+#' @param llr_min scaled log-likelihood-ratio threshold, the same in every direction
+#' @param bin_width bin size for the correlated-site scaling
+#' @param w,err artifact-site fraction and per-read error rate
+#' @param dcap depth cap per site
+#' @param chunk_sites,mixed_frac within-segment heterogeneity check, as in sc_allelic_baf_fix()
+#' @param max_loh_cn above this total CN, minor 0 is never separated from minor 1
+#' @param max_cn above this total CN the split is not attempted
+#' @param f_tol minimum distance between the free and the best integer minor fraction for total_conflict
+#' @param min_ref_sites minimum number of sites for the per-cell dropout fit
+#' @param ado optional list(r, rho) from an earlier fit of the same cell; skips the fit
+#' @return list(segs, params); segs = input columns + cn_minor, cn_major,
+#'   minor_lo, minor_hi, allelic_status, allelic_reason, llr_loh (> 0 favors two
+#'   alleles, < 0 favors LOH), llr_next, f_hat, n_het, n_bins, het_both_frac
+#' @export
+#' @author Stanley Clarke
+sc_allelic_cn_segs <- function(segs, hets, sex = "unknown", llr_min = 10, bin_width = 5e4, w = 0.02, err = 0.01,
+                               dcap = 40L, chunk_sites = 300L, mixed_frac = 0.2, max_loh_cn = 4L, max_cn = 8L,
+                               f_tol = 0.1, min_ref_sites = 500L, ado = NULL) {
+    if (!sex %in% c("female", "male", "unknown")) stop("sex must be female, male or unknown")
+    out <- data.table::copy(data.table::as.data.table(segs))
+    if (!all(c("chr", "start", "end", "cn") %in% names(out))) stop("segs needs chr, start, end, cn")
+    if (any(!is.na(out$cn) & (out$cn < 0 | out$cn != round(out$cn)))) stop("cn must be a non-negative integer")
+    s0 <- data.table::data.table(sid = seq_len(nrow(out)), chr = sub("^chr", "", as.character(out$chr)),
+                                 start = as.numeric(out$start), end = as.numeric(out$end), cn = as.integer(out$cn))
+    out[, `:=`(cn_minor = NA_integer_, cn_major = NA_integer_, minor_lo = NA_integer_, minor_hi = NA_integer_,
+               allelic_status = "not_assessable", allelic_reason = NA_character_, llr_loh = NA_real_, llr_next = NA_real_,
+               f_hat = NA_real_, n_het = 0L, n_bins = 0L, het_both_frac = NA_real_)]
+    h <- if (is.null(hets)) data.table::data.table(chr = character(), pos = integer(), ref = integer(), alt = integer()) else data.table::as.data.table(hets)[(ref + alt) >= 2, .(chr = sub("^chr", "", as.character(chr)), pos = as.numeric(pos), ref, alt)]
+    h[, `:=`(p0 = pos, p1 = pos)]
+    data.table::setkey(s0, chr, start, end)
+    ov <- if (nrow(h)) data.table::foverlaps(h, s0, by.x = c("chr", "p0", "p1"), type = "within", nomatch = NULL, mult = "first") else data.table::data.table()
+    data.table::setkey(s0, sid)
+    fit <- list(r = NA_real_, rho = NA_real_, n_sites = 0)
+    if (nrow(ov)) {
+        data.table::setorder(ov, sid, pos)
+        ov[, `:=`(d = ref + alt, k = pmin(ref, alt), bin = pos %/% bin_width)]
+        ov[d > dcap, `:=`(k = as.integer(round(k * dcap / d)), d = as.integer(dcap))]
+        ov[, chunk := pmin(max(1L, .N %/% chunk_sites), (seq_len(.N) - 1L) %/% chunk_sites + 1L), by = sid]
+        ns <- ov[, .(n = .N, b = data.table::uniqueN(bin), both = mean(ref > 0 & alt > 0)), by = sid]
+        out[ns$sid, `:=`(n_het = ns$n, n_bins = ns$b, het_both_frac = ns$both)]
+        kdc <- ov[, .(n = .N), by = .(sid, chunk, k, d)]
+        kd <- kdc[, .(n = sum(n)), by = .(sid, k, d)]
+        if (!is.null(ado)) fit <- list(r = ado$r, rho = ado$rho, n_sites = NA_real_)
+        for (cc in if (is.null(ado)) c(2L, 4L) else integer(0)) {
+            ref <- intersect(s0[cn == cc & chr %in% as.character(1:22), sid], ns$sid)
+            for (it in 1:3) {
+                if (sum(kd[sid %in% ref, n]) < min_ref_sites) { ref <- integer(0); break }
+                fit <- sc_fit_ado(kd[sid %in% ref, .(n = sum(n)), by = .(k, d)], w = w, err = err)
+                lr <- kd[sid %in% ref, .(x = sum(n * (.sc_ado_rows(k, d, 0.5, fit$r, fit$rho, w, err) - .sc_ado_rows(k, d, 0, fit$r, fit$rho, w, err)))), by = sid]
+                bad <- lr[x < 0, sid]
+                if (!length(bad)) break
+                ref <- setdiff(ref, bad)
+            }
+            if (length(ref)) break
+            fit <- list(r = NA_real_, rho = NA_real_, n_sites = 0)
+        }
+    }
+    male_xy <- sex == "male" & s0$chr %in% c("X", "Y") &
+        !(s0$chr == "X" & ((s0$start >= .SC_PAR$start[1] & s0$end <= .SC_PAR$end[1]) | (s0$start >= .SC_PAR$start[2] & s0$end <= .SC_PAR$end[2])))
+    setv <- function(i, ...) { v <- list(...); data.table::set(out, i, names(v), v) }
+    if (!is.na(fit$r)) {
+        fgrid <- sort(unique(c(seq(0, 0.5, by = 0.05), unlist(lapply(1:max_cn, function(cc) seq(0, cc %/% 2) / cc)))))
+        ukd <- unique(kdc[, .(k, d)])
+        LL <- vapply(fgrid, function(f) .sc_ado_rows(ukd$k, ukd$d, f, fit$r, fit$rho, w, err), numeric(nrow(ukd)))
+        LL <- matrix(LL, nrow = nrow(ukd))
+        ukd[, row := .I]
+        kdc <- merge(kdc, ukd, by = c("k", "d"))
+        fc <- paste0("f", seq_along(fgrid))
+        kdc[, (fc) := lapply(seq_along(fgrid), function(j) n * LL[row, j])]
+        cll <- kdc[, lapply(.SD, sum), by = .(sid, chunk), .SDcols = fc]
+        cll <- merge(cll, ov[, .(s = min(1, data.table::uniqueN(bin) / .N)), by = .(sid, chunk)], by = c("sid", "chunk"))
+        sll <- as.matrix(kdc[, lapply(.SD, sum), by = sid, .SDcols = fc], rownames = "sid")
+        clrows <- split(seq_len(nrow(cll)), cll$sid); clm <- as.matrix(cll[, fc, with = FALSE])
+    }
+    for (i in seq_len(nrow(s0))) {
+        cc <- s0$cn[i]
+        if (is.na(cc)) { setv(i, allelic_reason = "no total CN"); next }
+        if (cc == 0L) { setv(i, cn_minor = 0L, cn_major = 0L, minor_lo = 0L, minor_hi = 0L, allelic_status = "cn0"); next }
+        if (male_xy[i]) { setv(i, cn_minor = 0L, cn_major = cc, minor_lo = 0L, minor_hi = 0L, allelic_status = "hemizygous_xy"); next }
+        lo0 <- 0L; hi0 <- cc %/% 2L
+        setv(i, minor_lo = lo0, minor_hi = hi0)
+        if (cc == 1L) setv(i, cn_minor = 0L, cn_major = 1L, allelic_status = "hemizygous_untested")
+        why <- if (s0$chr[i] %in% c("X", "Y") && sex == "unknown") "sex unknown" else if (s0$chr[i] == "Y") "chrY" else
+            if (out$n_het[i] == 0L) "no het sites with 2 or more reads" else if (is.na(fit$r)) "no dropout calibration for this cell" else NA_character_
+        if (!is.na(why)) { setv(i, allelic_reason = why); next }
+        L <- sll[as.character(i), ]; sc <- min(1, out$n_bins[i] / out$n_het[i])
+        jfree <- which.max(L); setv(i, f_hat = fgrid[jfree])
+        if (cc > max_cn) { setv(i, allelic_status = "high_cn"); next }
+        if (cc == 1L) {
+            het <- fgrid >= 0.2; x <- sc * (max(L[het]) - L[1]); setv(i, llr_loh = x, llr_next = abs(x))
+            if (x < -llr_min) setv(i, allelic_status = "hemizygous")
+            else if (x > llr_min) setv(i, cn_minor = NA_integer_, cn_major = NA_integer_, minor_lo = NA_integer_, minor_hi = NA_integer_,
+                                       allelic_status = "total_conflict", allelic_reason = "both alleles seen at total CN 1")
+            next
+        }
+        m <- 0:(cc %/% 2L); jm <- vapply(m / cc, function(f) which.min(abs(fgrid - f)), 1L)
+        l <- L[jm]; best <- which.max(l)
+        x <- sc * (max(l[-1]) - l[1]); nx <- sc * (l[best] - max(l[-best]))
+        setv(i, llr_loh = x, llr_next = nx)
+        rows <- clrows[[as.character(i)]]
+        if (length(rows) > 1L) {
+            cx <- cll$s[rows] * (apply(clm[rows, jm[-1], drop = FALSE], 1, max) - clm[rows, 1])
+            if (mean(cx > llr_min / 4) >= mixed_frac && mean(cx < -llr_min / 4) >= mixed_frac) {
+                setv(i, allelic_status = "mixed", allelic_reason = "part LOH, part two alleles"); next }
+        }
+        if (sc * (L[jfree] - l[best]) > llr_min && abs(fgrid[jfree] - m[best] / cc) >= f_tol) {
+            setv(i, minor_lo = NA_integer_, minor_hi = NA_integer_, allelic_status = "total_conflict",
+                 allelic_reason = "minor fraction fits no split of the total CN"); next }
+        ok <- m[sc * (l[best] - l) <= llr_min]
+        if (cc > max_loh_cn && any(ok <= 1L)) ok <- union(ok, 0:1)
+        setv(i, minor_lo = min(ok), minor_hi = max(ok))
+        if (length(ok) == 1L) setv(i, cn_minor = ok, cn_major = cc - ok, allelic_status = if (ok == 0L) "loh" else "het")
+        else if (min(ok) > 0L) setv(i, allelic_status = "ambiguous", allelic_reason = "two alleles present, split not resolved")
+        else if (length(ok) == length(m)) setv(i, allelic_reason = "too little het evidence")
+        else setv(i, allelic_status = "ambiguous", allelic_reason = "LOH not excluded")
+    }
+    list(segs = out[], params = list(r = fit$r, rho = fit$rho, n_ref_sites = fit$n_sites, sex = sex, llr_min = llr_min,
+                                     bin_width = bin_width, w = w, err = err, max_loh_cn = max_loh_cn, max_cn = max_cn))
+}
