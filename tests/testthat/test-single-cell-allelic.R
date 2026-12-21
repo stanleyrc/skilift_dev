@@ -128,3 +128,7 @@ test_that("sc_allelic_cn_segs never calls LOH above max_loh_cn", {
     s <- sc_allelic_cn_segs(data.table(chr = c("1", "2"), start = 1, end = 7e6, cn = c(2, 6)), hets)$segs
     expect_true(is.na(s$cn_minor[2])); expect_equal(c(s$minor_lo[2], s$minor_hi[2]), 0:1)
 })
+
+test_that("sc_allelic_cn_segs refuses overlapping segments", {
+    expect_error(sc_allelic_cn_segs(data.table(chr = "1", start = c(1, 50), end = c(100, 200), cn = 2), NULL), "overlap")
+})

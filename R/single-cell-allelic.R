@@ -435,6 +435,7 @@ sc_allelic_cn_segs <- function(segs, hets, sex = "unknown", llr_min = 10, bin_wi
     h <- if (is.null(hets)) data.table::data.table(chr = character(), pos = integer(), ref = integer(), alt = integer()) else data.table::as.data.table(hets)[(ref + alt) >= 2, .(chr = sub("^chr", "", as.character(chr)), pos = as.numeric(pos), ref, alt)]
     h[, `:=`(p0 = pos, p1 = pos)]
     data.table::setkey(s0, chr, start, end)
+    if (nrow(s0[, .(o = any(start[-1] < end[-.N])), by = chr][o == TRUE])) stop("segs must not overlap: each het site belongs to one segment")
     ov <- if (nrow(h)) data.table::foverlaps(h, s0, by.x = c("chr", "p0", "p1"), type = "within", nomatch = NULL, mult = "first") else data.table::data.table()
     data.table::setkey(s0, sid)
     fit <- list(r = NA_real_, rho = NA_real_, n_sites = 0)
