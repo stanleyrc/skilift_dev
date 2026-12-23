@@ -10,6 +10,7 @@ graph shown next to it. So a deletion is shown in a cell only when the raw reads
 A deletion the graph has is checked on the emptiest 50-kb piece of the gene (min_copies), so a deletion of part of a gene
 stays; one that the graph does not have is added on the whole gene (copies).
   in between, or < MIN_KB readable     no call: never shown as deleted, never counted as "not deleted"
+  cell or gene not in the table        not measured: the graph call is left as it is and counted (depth_not_measured_cells)
 
 Deletions the graph does not have are added only when at least RECURRENT (5) cells and RECURRENT_SHARE (10%) of the tumor
 cells of the patient are empty: up to 1.5% of one-copy genes are empty by amplification dropout, and with the 5-cell limit alone that adds
@@ -20,7 +21,7 @@ Input:  --depth   tsv: pair, gene, copies, min_copies, usable_kb  (pair = the ce
 Output: <out>/<report>/filtered.events.json                 HOMDEL rows corrected (cell_ids, n_cells, cells, cell_fraction)
         <out>/<report>/filtered.events.homdel_removed.json  rows that lost every carrier, with the reason
         <out>/_cohort/tsg_loss.json                         code 4 set / cleared by the same rule
-        <out>/homdel_by_depth.tsv                           per report and gene: before, refuted, no call, added, after
+        <out>/homdel_by_depth.tsv                           per report and gene: before, refuted, no call, not measured, added, after
 Never writes into --data: --out must be another folder (staging); promotion is a separate, backed-up copy.
 
 usage: gos_sc_homdel_depth.py --data DIR --depth depth.tsv --out STAGING [--patients R ...]
@@ -63,13 +64,15 @@ def read_depth(path):
 
 def deleted_cells(gene_depth, carriers, tumor):
     """Carriers of a homozygous deletion of one gene. gene_depth: cell -> (copies, min_copies, usable_kb); carriers: cells of the graph
-    call; tumor: tumor cells of the report. Returns dict(kept, refuted, no_call, added), each a sorted list."""
-    none = (None, None, 0)
-    v = {c: verdict(*gene_depth.get(c, none)[1:]) for c in carriers}
-    empty = {c for c in tumor if verdict(gene_depth.get(c, none)[0], gene_depth.get(c, none)[2])}
-    added = empty - set(carriers) if len(empty) >= max(RECURRENT, RECURRENT_SHARE * len(tumor)) else set()
-    return {"kept": sorted(c for c in carriers if v[c]), "refuted": sorted(c for c in carriers if v[c] is False),
-            "no_call": sorted(c for c in carriers if v[c] is None), "added": sorted(added)}
+    call; tumor: tumor cells of the report. Returns dict(kept, refuted, no_call, added, not_measured), sorted lists; kept includes not_measured."""
+    done = {c for c in carriers if c in gene_depth}  # a cell or gene that is not in the table was not measured: left as it is
+    v = {c: verdict(*gene_depth[c][1:]) for c in done}
+    measured = [c for c in tumor if c in gene_depth]
+    empty = {c for c in measured if verdict(gene_depth[c][0], gene_depth[c][2])}
+    added = empty - set(carriers) if len(empty) >= max(RECURRENT, RECURRENT_SHARE * len(measured)) else set()
+    unmeasured = set(carriers) - done
+    return {"kept": sorted(unmeasured | {c for c in done if v[c]}), "refuted": sorted(c for c in done if v[c] is False),
+            "no_call": sorted(c for c in done if v[c] is None), "added": sorted(added), "not_measured": sorted(unmeasured)}
 
 
 def fix_events(events, depth, tumor, templates=None):
@@ -80,11 +83,12 @@ def fix_events(events, depth, tumor, templates=None):
     def finish(e, r, before):
         ids = sorted(r["kept"] + r["added"])
         nt = [c for c in ids if c in tumor]
-        summary.append({"gene": e["gene"], "before": before, **{k: sum(c in tumor for c in r[k]) for k in ("refuted", "no_call", "added")}, "after": len(nt),
+        summary.append({"gene": e["gene"], "before": before, **{k: sum(c in tumor for c in r[k]) for k in ("refuted", "no_call", "not_measured", "added")}, "after": len(nt),
                         "normal_removed": sum(c not in tumor for c in r["refuted"] + r["no_call"])})
         return dict(e, cell_ids=",".join(ids), n_cells=len(nt), n_normal_cells=len(ids) - len(nt), cells=f"{len(nt)}/{len(tumor)}",
                     cell_fraction=round(len(nt) / len(tumor), 3) if tumor else None, homdel_by="read depth",
-                    depth_refuted_cells=len(r["refuted"]), depth_no_call_cells=len(r["no_call"]), depth_added_cells=len(r["added"]))
+                    depth_refuted_cells=len(r["refuted"]), depth_no_call_cells=len(r["no_call"]), depth_added_cells=len(r["added"]),
+                    depth_not_measured_cells=len(r["not_measured"]))
 
     for e in events:
         if str(e.get("vartype")).upper() != "HOMDEL" or not e.get("gene"):
@@ -153,7 +157,7 @@ def main(argv=None):
                 templates.setdefault(e["gene"], dict({k: v for k, v in e.items() if not k.startswith("cn0_") and k != "broad_cn0"}, **blank))
     os.makedirs(os.path.join(a.out, "_cohort"), exist_ok=True)
     with open(os.path.join(a.out, "homdel_by_depth.tsv"), "w", newline="") as fh:
-        w = csv.DictWriter(fh, ["report", "gene", "before", "refuted", "no_call", "added", "after", "normal_removed"], delimiter="\t")
+        w = csv.DictWriter(fh, ["report", "gene", "before", "refuted", "no_call", "not_measured", "added", "after", "normal_removed"], delimiter="\t")
         w.writeheader()
         for p in reports:
             if not known & set(tumor.get(p, [])):

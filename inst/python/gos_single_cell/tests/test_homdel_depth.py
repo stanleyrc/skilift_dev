@@ -42,7 +42,7 @@ class Rule(unittest.TestCase):
         ev, gone, s = H.fix_events([row("A", T[:6])], {"A": flat(0.0, kb=3)}, T)
         self.assertEqual((ev, len(gone), s[0]["no_call"], s[0]["refuted"]), ([], 1, 6, 0))
         _, _, s = H.fix_events([row("B", T[:2])], {}, T)  # gene absent from the depth table
-        self.assertEqual((s[0]["no_call"], s[0]["added"]), (2, 0))
+        self.assertEqual((s[0]["no_call"], s[0]["not_measured"], s[0]["added"]), (0, 2, 0))
 
     def test_dropout_in_few_cells_adds_nothing(self):
         d = {"A": dict(flat(1.0), **flat(0.0, cells=T[:4]))}
@@ -81,6 +81,13 @@ class Rule(unittest.TestCase):
         self.assertEqual(car["CDKN2A del"], set(range(10)))
         self.assertEqual(car["TP53 del"], set() if "TP53" in genes else {0, 1, 2})
         self.assertEqual(car["EGFR amp"], {3})
+
+    def test_cell_that_was_not_measured_keeps_its_call(self):
+        d = {"A": flat(1.0, cells=T[:5])}
+        ev, _, s = H.fix_events([row("A", T[:7])], d, T)
+        self.assertEqual(ev[0]["cell_ids"], ",".join(T[5:7]))
+        self.assertEqual((s[0]["not_measured"], s[0]["refuted"], s[0]["no_call"]), (2, 5, 0))
+        self.assertEqual(H.fix_events([row("Z", T[:2])], d, T)[0][0]["cell_ids"], ",".join(T[:2]))
 
     def test_cell_file_follows_the_patient_file(self):
         amp = {"gene": "EGFR", "vartype": "AMP"}
