@@ -30,7 +30,7 @@ Verified on 2026-10-19: `/gpfs/commons/groups/imielinski_lab/Software/miniforge3
 | `gos_sc_ecdna_plasticity.py` | ecDNA copy number as a source of plasticity. | data/_cohort ecDNA plasticity json (see script header) |
 | `gos_sc_event_families.py` | Junction identity, per-cell read support and junction-keyed event families (stage 1) for the gOS single-cell export. | data/<P>/ junction identity / event families json (see header) |
 | `gos_sc_homdel_qc.py` | Size of the copy-number-0 segment behind each HOMDEL event, per patient, written onto the event. | data/<P>/filtered.events.json (HOMDEL segment size), broad_cn0.json |
-| `gos_sc_homdel_depth.py` | Homozygous deletions decided by read depth (table of `sc_gene_depth()`), one rule for all genes and reports; writes to a staging folder only. | <out>/<report>/filtered.events.json, <out>/_cohort/tsg_loss.json, homdel_by_depth.tsv |
+| `gos_sc_homdel_depth.py` | Homozygous deletions decided by read depth (table of `sc_gene_depth()`), one rule for all genes and reports; writes to a staging folder only. | <out>/<report or cell>/filtered.events.json, <out>/_cohort/tsg_loss.json, homdel_by_depth.tsv |
 | `gos_sc_hotspot_rescue.py` | Hotspot rescue: configured hotspot drivers (TERT promoter C228T / C250T, IDH1 R132, H3-3A K27M / G34, BRAF V600E) | data/<P>/filtered.events.json, hotspot_rescue.json |
 | `gos_sc_pooled_drivers.py` | Import high-confidence pooled-scan driver calls (srctools feature/driver-sensitivity) into data/<P>/filtered.events.json. | data/<P>/filtered.events.json |
 | `gos_sc_portrait.py` | Multi-modal patient portrait + cohort "canonical GBM biology vs novel" export for the gOS single-cell cohort. | data/<P>/ portrait json and _cohort canonical-vs-novel (see header) |

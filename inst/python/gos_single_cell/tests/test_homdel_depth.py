@@ -82,6 +82,14 @@ class Rule(unittest.TestCase):
         self.assertEqual(car["TP53 del"], set() if "TP53" in genes else {0, 1, 2})
         self.assertEqual(car["EGFR amp"], {3})
 
+    def test_cell_file_follows_the_patient_file(self):
+        amp = {"gene": "EGFR", "vartype": "AMP"}
+        a, b = {"gene": "A", "vartype": "HOMDEL"}, {"gene": "B", "vartype": "HOMDEL"}
+        pat = [row("B", ["c1"]), row("A", ["c2"])]
+        self.assertEqual(H.fix_cell([amp, a], "c1", pat, {"B": b}), [amp, dict(b, id="c1", sample="c1")])
+        self.assertEqual(H.fix_cell([amp, a], "c3", pat, {"B": b}), [amp])
+        self.assertEqual(H.fix_cell([amp, a], "c2", pat, {"B": b}), [amp, a])
+
     def test_main_writes_only_to_staging(self):
         with tempfile.TemporaryDirectory() as r:
             data, out = os.path.join(r, "web", "data"), os.path.join(r, "stage")

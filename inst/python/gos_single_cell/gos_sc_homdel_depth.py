@@ -102,6 +102,15 @@ def fix_events(events, depth, tumor, templates=None):
     return out, removed, summary
 
 
+def fix_cell(events, cell, patient_events, templates=None):
+    """Rows of one cell's own filtered.events.json: its HOMDEL rows are those of the corrected patient file that name the cell."""
+    is_del = lambda e: str(e.get("vartype")).upper() == "HOMDEL" and e.get("gene")
+    on = [e["gene"] for e in patient_events if is_del(e) and cell in str(e.get("cell_ids") or "").split(",")]
+    out = [e for e in events if not is_del(e) or e["gene"] in on]
+    have = {e["gene"] for e in out if is_del(e)}
+    return out + [dict((templates or {})[g], id=cell, sample=cell) for g in on if g not in have and g in (templates or {})]
+
+
 def fix_tsg(patient, depth):
     """Codes of one patient of tsg_loss.json. A refuted deletion of a cell with less than 1.5 copies is a one-copy loss (code 2);
     without a call it is unknown (-1)."""
@@ -129,7 +138,8 @@ def main(argv=None):
     depth = read_depth(a.depth)
     known = {c for d in depth.values() for c in d}
     recs = jload(a.data, "..", "datafiles.json")
-    tumor = {}
+    tumor, cells, cell_rows = {}, {}, {}
+    owner = {r["pair"]: r["patient_id"] for r in recs if r.get("entry_type") == "cell"}
     for r in recs:
         if r.get("entry_type") == "cell" and not re.search("normal", str(r.get("clone_id") or ""), re.I):
             tumor.setdefault(r["patient_id"], []).append(r["pair"])
@@ -154,6 +164,19 @@ def main(argv=None):
             jdump(ev, a.out, p, "filtered.events.json")
             jdump(gone, a.out, p, "filtered.events.homdel_removed.json")
             w.writerows(dict(s, report=p) for s in summ)
+            for c in sorted(known & {c for c, q in owner.items() if q == p}):
+                if os.path.isfile(os.path.join(a.data, c, "filtered.events.json")):
+                    old = jload(a.data, c, "filtered.events.json")
+                    for e in old:
+                        if str(e.get("vartype")).upper() == "HOMDEL" and e.get("gene"):
+                            cell_rows.setdefault(e["gene"], e)
+                    cells[c] = (old, ev)
+            for c, (old, ev) in cells.items():
+                new = fix_cell(old, c, ev, cell_rows)
+                if new != old:
+                    os.makedirs(os.path.join(a.out, c), exist_ok=True)
+                    jdump(new, a.out, c, "filtered.events.json")
+            cells.clear()
             print(p, "HOMDEL rows", len(summ), "removed", len(gone))
     f = os.path.join(a.data, "_cohort", "tsg_loss.json")
     if os.path.isfile(f):
