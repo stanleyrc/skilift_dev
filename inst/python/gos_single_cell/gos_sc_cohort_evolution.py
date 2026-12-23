@@ -509,7 +509,18 @@ def short(label):
     return label
 
 
-def patient_export(P, data, recs, arms):
+def homdel_by_depth(carriers, row, depth):
+    """Carriers of the "<gene> del" events by read depth (gos_sc_homdel_depth.py) instead of graph CN 0. carriers: event -> rows"""
+    from gos_sc_homdel_depth import deleted_cells
+
+    leaf = {i: c for c, i in row.items()}
+    for g, (_, _, _, kind) in FOCAL_GENES.items():
+        if kind == "del" and g in depth:
+            r = deleted_cells(depth[g], [leaf[i] for i in carriers.get(f"{g} del", ())], list(row))
+            carriers[f"{g} del"] = {row[c] for c in r["kept"] + r["added"]}
+
+
+def patient_export(P, data, recs, arms, depth=None):
     cells = [r for r in recs if r.get("entry_type") == "cell" and r.get("patient_id") == P]
     tumour = {r["pair"]: r for r in cells if str(r.get("clone_id") or "").lower() != "normal"}
     nodes, root = parse_newick(open(f"{data}/{P}/tree.nwk").read())
@@ -530,6 +541,8 @@ def patient_export(P, data, recs, arms):
         n_cn += 1
         for k in calls:
             carriers[k].add(row[c])
+    if depth:
+        homdel_by_depth(carriers, row, depth)
     # --- driver SNVs (tier <= 2)
     try:
         ev = json.load(open(f"{data}/{P}/filtered.events.json"))
@@ -661,7 +674,13 @@ def main():
     ap.add_argument("--datafiles", default=f"{ROOT}/datafiles.json")
     ap.add_argument("--out", default=f"{ROOT}/data/_cohort")
     ap.add_argument("--patients", nargs="*", default=PATIENTS)
+    ap.add_argument("--homdel-depth", help="table of sc_gene_depth(): homozygous deletions by read depth, not by graph CN 0")
     args = ap.parse_args()
+    depth = None
+    if args.homdel_depth:
+        from gos_sc_homdel_depth import read_depth
+
+        depth = read_depth(args.homdel_depth)
     recs = json.load(open(args.datafiles))
     arms = load_arms()
     created = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -669,7 +688,7 @@ def main():
     for P in args.patients:
         if not os.path.exists(f"{args.data}/{P}/tree.nwk"):
             continue
-        res = patient_export(P, args.data, recs, arms)
+        res = patient_export(P, args.data, recs, arms, depth)
         if res:
             per[P] = res
 

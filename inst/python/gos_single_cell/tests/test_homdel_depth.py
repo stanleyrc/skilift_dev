@@ -1,0 +1,104 @@
+"""Unit tests for gos_sc_homdel_depth.py (synthetic cells only)."""
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import gos_sc_homdel_depth as H  # noqa: E402
+
+T = [f"t{i}" for i in range(10)]
+row = lambda gene, ids, **k: dict({"gene": gene, "vartype": "HOMDEL", "type": "SCNA", "cell_ids": ",".join(ids), "n_cells": len(ids)}, **k)
+flat = lambda copies, kb=50, cells=T: {c: (copies, copies, kb) for c in cells}
+
+
+
+def read(f):
+    with open(f) as fh:
+        return fh.read()
+
+
+def write(f, x):
+    with open(f, "w") as fh:
+        fh.write(x)
+
+
+class Rule(unittest.TestCase):
+    def test_verdict(self):
+        self.assertEqual([H.verdict(*x) for x in ((0.02, 50), (1.0, 50), (0.4, 50), (0.0, 5), (None, 0), (float("nan"), 50))], [True, False, None, None, None, None])
+
+    def test_one_copy_called_zero_is_removed(self):
+        ev, gone, s = H.fix_events([row("A", T[:6])], {"A": flat(1.0)}, T)
+        self.assertEqual((ev, len(gone), s[0]["refuted"], s[0]["after"]), ([], 1, 6, 0))
+
+    def test_deletion_the_graph_misses_is_added(self):
+        ev, _, s = H.fix_events([row("A", T[:2])], {"A": flat(0.03)}, T)
+        self.assertEqual((ev[0]["n_cells"], ev[0]["cells"], ev[0]["cell_fraction"], s[0]["added"]), (10, "10/10", 1.0, 8))
+
+    def test_no_data_is_neither(self):
+        ev, gone, s = H.fix_events([row("A", T[:6])], {"A": flat(0.0, kb=3)}, T)
+        self.assertEqual((ev, len(gone), s[0]["no_call"], s[0]["refuted"]), ([], 1, 6, 0))
+        _, _, s = H.fix_events([row("B", T[:2])], {}, T)  # gene absent from the depth table
+        self.assertEqual((s[0]["no_call"], s[0]["added"]), (2, 0))
+
+    def test_dropout_in_few_cells_adds_nothing(self):
+        d = {"A": dict(flat(1.0), **flat(0.0, cells=T[:4]))}
+        self.assertEqual(H.fix_events([], d, T, {"A": row("A", [])})[0], [])
+        many = [f"m{i}" for i in range(100)]
+        d = {"A": dict(flat(1.0, cells=many), **flat(0.0, cells=many[:9]))}
+        self.assertEqual(H.fix_events([], d, many, {"A": row("A", [])})[0], [])
+
+    def test_deletion_of_part_of_a_gene_stays_but_is_not_added(self):
+        d = {"A": {c: (0.7, 0.02, 300) for c in T}}
+        _, _, s = H.fix_events([row("A", T[:6])], d, T)
+        self.assertEqual((s[0]["after"], s[0]["refuted"], s[0]["added"]), (6, 0, 0))
+
+    def test_new_row_and_other_rows(self):
+        amp = {"gene": "B", "vartype": "AMP", "cell_ids": "t1"}
+        ev, _, _ = H.fix_events([amp], {"A": flat(0.0)}, T, {"A": row("A", [], role="x")})
+        self.assertEqual((ev[0], ev[1]["gene"], ev[1]["n_cells"], ev[1]["role"]), (amp, "A", 10, "x"))
+
+    def test_normal_carriers_are_not_counted(self):
+        ev, _, _ = H.fix_events([row("A", T[:6] + ["n1"])], {"A": flat(0.0, cells=T + ["n1"])}, T)
+        self.assertEqual((ev[0]["n_cells"], ev[0]["n_normal_cells"]), (10, 1))
+
+    def test_tsg_codes(self):
+        p = {"cells": T + ["n1"], "normal": [0] * 10 + [1], "genes": {"A": [4, 4, 4] + [2] * 7 + [0], "B": [2] * 10 + [0]}}
+        d = {"A": dict(flat(1.0), t1=(2.0, 2.0, 50), t2=(0.0, 0.0, 3)), "B": flat(0.0)}
+        g = H.fix_tsg(p, d)["genes"]
+        self.assertEqual(g["A"], [2, -1, -1] + [2] * 7 + [0])
+        self.assertEqual(g["B"], [4] * 10 + [0])
+
+    def test_aligned_trees_use_the_same_rule(self):
+        import gos_sc_cohort_evolution as E
+        row_ = {c: i for i, c in enumerate(T)}
+        car = {"CDKN2A del": {0, 1}, "TP53 del": {0, 1, 2}, "EGFR amp": {3}}
+        E.homdel_by_depth(car, row_, {"CDKN2A": flat(0.0), "TP53": flat(1.0)})
+        genes = {g for g, v in E.FOCAL_GENES.items() if v[3] == "del"}
+        self.assertEqual(car["CDKN2A del"], set(range(10)))
+        self.assertEqual(car["TP53 del"], set() if "TP53" in genes else {0, 1, 2})
+        self.assertEqual(car["EGFR amp"], {3})
+
+    def test_main_writes_only_to_staging(self):
+        with tempfile.TemporaryDirectory() as r:
+            data, out = os.path.join(r, "web", "data"), os.path.join(r, "stage")
+            os.makedirs(os.path.join(data, "P1_v2")), os.makedirs(os.path.join(data, "_cohort"))
+            write(os.path.join(r, "web", "datafiles.json"), json.dumps([{"entry_type": "cell", "patient_id": "P1_v2", "pair": c, "clone_id": "Clone 1"} for c in T]))
+            f = os.path.join(data, "P1_v2", "filtered.events.json")
+            write(f, json.dumps([row("A", T[:6])]))
+            before = read(f)
+            dep = os.path.join(r, "d.tsv")
+            write(dep, "pair\tgene\tcopies\tmin_copies\tusable_kb\n" + "".join(f"{c}\tA\t1.0\t0.9\t50\n" for c in T))
+            H.main(["--data", data, "--depth", dep, "--out", out])
+            self.assertEqual(read(f), before)
+            self.assertEqual(json.loads(read(os.path.join(out, "P1_v2", "filtered.events.json"))), [])
+            with self.assertRaises(SystemExit):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    H.main(["--data", data, "--depth", dep, "--out", os.path.join(data, "x")])
+
+
+if __name__ == "__main__":
+    unittest.main()
