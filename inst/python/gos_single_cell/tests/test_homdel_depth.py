@@ -81,6 +81,9 @@ class Rule(unittest.TestCase):
         self.assertEqual(car["CDKN2A del"], set(range(10)))
         self.assertEqual(car["TP53 del"], set() if "TP53" in genes else {0, 1, 2})
         self.assertEqual(car["EGFR amp"], {3})
+        car = {"CDKN2A del": {0}}  # two cells without a CN call are never carriers
+        E.homdel_by_depth(car, {c: i for c, i in row_.items() if i < 8}, {"CDKN2A": flat(0.0)})
+        self.assertEqual(car["CDKN2A del"], set(range(8)))
 
     def test_cell_that_was_not_measured_keeps_its_call(self):
         d = {"A": flat(1.0, cells=T[:5])}

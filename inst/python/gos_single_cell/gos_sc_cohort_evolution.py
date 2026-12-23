@@ -510,7 +510,8 @@ def short(label):
 
 
 def homdel_by_depth(carriers, row, depth):
-    """Carriers of the "<gene> del" events by read depth (gos_sc_homdel_depth.py) instead of graph CN 0. carriers: event -> rows"""
+    """Carriers of the "<gene> del" events by read depth (gos_sc_homdel_depth.py) instead of graph CN 0. carriers: event -> rows;
+    row: the cells with a CN call, so that carriers never exceed the cells counted"""
     from gos_sc_homdel_depth import deleted_cells
 
     leaf = {i: c for c, i in row.items()}
@@ -534,15 +535,17 @@ def patient_export(P, data, recs, arms, depth=None):
     # --- per-cell CN calls
     carriers = defaultdict(set)
     n_cn = 0
+    with_cn = {}  # the cells counted in n_cn
     for c in T.leaves:
         calls = cell_cn_calls(f"{data}/{c}/complex.json", arms)
         if calls is None:
             continue
         n_cn += 1
+        with_cn[c] = row[c]
         for k in calls:
             carriers[k].add(row[c])
     if depth:
-        homdel_by_depth(carriers, row, depth)
+        homdel_by_depth(carriers, with_cn, depth)
     # --- driver SNVs (tier <= 2)
     try:
         ev = json.load(open(f"{data}/{P}/filtered.events.json"))
