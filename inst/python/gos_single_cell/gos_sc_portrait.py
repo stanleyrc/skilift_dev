@@ -372,7 +372,13 @@ def gene_alteration(inp, p, gene, snvs):
     if nloss is not None and nloss >= 0.10 and n_loss_cells >= MIN_EVENT_CELLS:
         altered = True
         kind = "homozygous deletion" if n_hom and n_hom >= 0.5 * nloss else "loss / LOH (single copy; no second hit unless a mutation is listed)"
-        parts.append(f"{kind} in {pct(nloss)} of tumour cells ({n_loss_cells}/{ncodes} cells; {'truncal' if nloss >= TRUNCAL_FRAC else 'subclonal'})")
+        if kind.startswith("hom"):  # only the deleted cells are counted as deleted, out of the tumour cells of the tree; one-copy losses are named apart
+            n_t = max(inp.aligned["patients"].get(p, {}).get("n_tumour") or 0, ncodes)
+            f_hom = n_hom_cells / n_t
+            one = n_loss_cells - n_hom_cells
+            parts.append(f"{kind} in {pct(f_hom)} of tumour cells ({n_hom_cells}/{n_t} cells; {'truncal' if f_hom >= TRUNCAL_FRAC else 'subclonal'})" + (f"; loss of one copy in {one} more" if one else ""))
+        else:
+            parts.append(f"{kind} in {pct(nloss)} of tumour cells ({n_loss_cells}/{ncodes} cells; {'truncal' if nloss >= TRUNCAL_FRAC else 'subclonal'})")
         if n_hom_cells >= MIN_EVENT_CELLS and kind.startswith("loss"):
             parts.append(f"of which homozygous deletion in {n_hom_cells} cells ({pct(n_hom)})")
     num = {"gene": gene, "loss_frac": fnum(nloss), "homdel_frac": fnum(n_hom), "snvs": [(s["variant"], s["frac"]) for s in sn]}
@@ -467,7 +473,7 @@ def build_checks(inp, mh, p, snvs):
             else:
                 checks[key] = ("inconsistent", f"{what} not detected (carriers {e['n'] if e else 0} of {ap['n_cn']} cells with CN).", {"frac": 0}, lk)
         elif e["truncal"]:
-            checks[key] = ("consistent", f"{what} truncal: {e['n']} of {ap['n_cn']} cells ({pct(e['frac'])}), placed on the {'root' if e['t0'] == 0 else 'clade at t = %.2f' % e['t0']}.", {"frac": e["frac"], "t0": e["t0"]}, lk)
+            checks[key] = ("consistent", f"{what} truncal: {e['n']} of {ap['n_tumour'] if key == 'cdkn2a' else ap['n_cn']} cells ({pct(e['frac'])}), placed on the {'root' if e['t0'] == 0 else 'clade at t = %.2f' % e['t0']}.", {"frac": e["frac"], "t0": e["t0"]}, lk)
         else:
             where = f"placed on a clade at relative time {e['t0']:.2f}" if e["placed"] else "not on a single clade"
             checks[key] = ("inconsistent", f"{what} is subclonal here: {pct(e['frac'])} of cells ({where}), not truncal.", {"frac": e["frac"], "t0": e.get("t0")}, lk)

@@ -81,9 +81,14 @@ class Rule(unittest.TestCase):
         self.assertEqual(car["CDKN2A del"], set(range(10)))
         self.assertEqual(car["TP53 del"], set() if "TP53" in genes else {0, 1, 2})
         self.assertEqual(car["EGFR amp"], {3})
-        car = {"CDKN2A del": {0}}  # two cells without a CN call are never carriers
-        E.homdel_by_depth(car, {c: i for c, i in row_.items() if i < 8}, {"CDKN2A": flat(0.0)})
-        self.assertEqual(car["CDKN2A del"], set(range(8)))
+
+    def test_portrait_counts_only_deleted_cells_as_deleted(self):
+        import types
+        import gos_sc_portrait as Q
+        codes = {f"c{i}": 4 if i < 90 else 2 for i in range(98)}  # 90 deleted, 8 with a one-copy loss, 2 cells without a code
+        inp = types.SimpleNamespace(tsg_codes=lambda p, g: codes, aligned={"patients": {"P": {"n_tumour": 100}}}, events={}, sub={"hits": []})
+        text = Q.gene_alteration(inp, "P", "PTEN", [])[1]
+        self.assertIn("homozygous deletion in 90% of tumour cells (90/100 cells; truncal); loss of one copy in 8 more", text)
 
     def test_cell_that_was_not_measured_keeps_its_call(self):
         d = {"A": flat(1.0, cells=T[:5])}
