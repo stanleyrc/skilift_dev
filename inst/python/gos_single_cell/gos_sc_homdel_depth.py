@@ -18,6 +18,9 @@ false deletions in large tumors. 10% is also the limit gOS uses for a strong del
 
 Input:  --depth   tsv: pair, gene, copies, min_copies, usable_kb  (pair = the cell id used in the report)
         --data    gOS data dir; --patients report ids (any report, not only the plain patient names)
+        --tumor   optional: one cell id per line, the tumor cells to count. Versions of one patient differ in which extra cells they
+                  carry; with this list they all give the same count. A report with none of its cells in the list counts its
+                  non-normal cells and keeps the total its rows already have.
 Output: <out>/<report>/filtered.events.json                 HOMDEL rows corrected (cell_ids, n_cells, cells, cell_fraction)
         <out>/<report>/filtered.events.homdel_removed.json  rows that lost every carrier, with the reason
         <out>/_cohort/tsg_loss.json                         code 4 set / cleared by the same rule
@@ -75,8 +78,9 @@ def deleted_cells(gene_depth, carriers, tumor):
             "no_call": sorted(c for c in done if v[c] is None), "added": sorted(added), "not_measured": sorted(unmeasured)}
 
 
-def fix_events(events, depth, tumor, templates=None):
-    """HOMDEL rows of one report by the rule above. Returns (events, removed rows, summary rows)."""
+def fix_events(events, depth, tumor, templates=None, keep_total=False, uncounted=()):
+    """HOMDEL rows of one report by the rule above. Returns (events, removed rows, summary rows). keep_total: the total of a row stays as it is;
+    uncounted: cells that are neither counted as tumor nor normal."""
     tumor, templates = set(tumor), templates or {}
     out, removed, summary, seen = [], [], [], set()
 
@@ -85,8 +89,10 @@ def fix_events(events, depth, tumor, templates=None):
         nt = [c for c in ids if c in tumor]
         summary.append({"gene": e["gene"], "before": before, **{k: sum(c in tumor for c in r[k]) for k in ("refuted", "no_call", "not_measured", "added")}, "after": len(nt),
                         "normal_removed": sum(c not in tumor for c in r["refuted"] + r["no_call"])})
-        return dict(e, cell_ids=",".join(ids), n_cells=len(nt), n_normal_cells=len(ids) - len(nt), cells=f"{len(nt)}/{len(tumor)}",
-                    cell_fraction=round(len(nt) / len(tumor), 3) if tumor else None, homdel_by="read depth",
+        old = re.search(r"/(\d+)$", str(e.get("cells") or ""))
+        total = int(old[1]) if keep_total and before and old and int(old[1]) >= len(nt) else len(tumor)
+        return dict(e, cell_ids=",".join(ids), n_cells=len(nt), n_normal_cells=len(set(ids) - tumor - set(uncounted)), cells=f"{len(nt)}/{total}",
+                    cell_fraction=round(len(nt) / total, 3) if total else None, homdel_by="read depth",
                     depth_refuted_cells=len(r["refuted"]), depth_no_call_cells=len(r["no_call"]), depth_added_cells=len(r["added"]),
                     depth_not_measured_cells=len(r["not_measured"]))
 
@@ -136,6 +142,7 @@ def main(argv=None):
     ap.add_argument("--depth", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--patients", nargs="*")
+    ap.add_argument("--tumor", help="file with the tumor cells to count, one id per line")
     a = ap.parse_args(argv)
     if os.path.realpath(a.out).startswith(os.path.realpath(a.data)):
         ap.error("--out must not be inside --data")
@@ -147,6 +154,16 @@ def main(argv=None):
     for r in recs:
         if r.get("entry_type") == "cell" and not re.search("normal", str(r.get("clone_id") or ""), re.I):
             tumor.setdefault(r["patient_id"], []).append(r["pair"])
+    counted = set()
+    if a.tumor:
+        with open(a.tumor) as fh:
+            counted = set(fh.read().split())
+    listed = {}
+    for c, p in owner.items():
+        if c in counted:
+            listed.setdefault(p, []).append(c)
+    every = {p: set(v) for p, v in tumor.items()}
+    tumor.update(listed)
     reports = a.patients or [p for p in tumor if known & set(tumor[p]) and os.path.isfile(os.path.join(a.data, p, "filtered.events.json"))]
     events = {p: jload(a.data, p, "filtered.events.json") for p in reports}
     blank = {"id": None, "alt": 0, "ref": 0, "VAF": None}
@@ -163,7 +180,8 @@ def main(argv=None):
             if not known & set(tumor.get(p, [])):
                 print(p, "no depth: left as it is")
                 continue
-            ev, gone, summ = fix_events(events[p], depth, tumor[p], {g: dict(t, id=p) for g, t in templates.items()})
+            ev, gone, summ = fix_events(events[p], depth, tumor[p], {g: dict(t, id=p) for g, t in templates.items()},
+                                       keep_total=bool(counted) and p not in listed, uncounted=every.get(p, set()) - set(tumor.get(p, [])))
             os.makedirs(os.path.join(a.out, p), exist_ok=True)
             jdump(ev, a.out, p, "filtered.events.json")
             jdump(gone, a.out, p, "filtered.events.homdel_removed.json")

@@ -123,5 +123,30 @@ class Rule(unittest.TestCase):
                     H.main(["--data", data, "--depth", dep, "--out", os.path.join(data, "x")])
 
 
+class TumorList(unittest.TestCase):
+    def test_every_version_of_a_report_gives_the_same_count(self):
+        from pathlib import Path
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp_path = Path(tmp.name)
+        d = tmp_path / "gos" / "data"
+        recs, depth = [], ["pair\tgene\tcopies\tmin_copies\tusable_kb"]
+        for rep, n in (("P1", 10), ("P1_v2", 13), ("Q", 10)):
+            cells = [f"{rep}_c{i}" for i in range(n)]
+            (d / rep).mkdir(parents=True)
+            recs += [{"pair": c, "patient_id": rep, "entry_type": "cell", "clone_id": "Unassigned"} for c in cells]
+            depth += [f"{c}\tGENE1\t0\t0\t100" for c in cells]
+            row = {"gene": "GENE1", "type": "SCNA", "vartype": "HOMDEL", "cell_ids": ",".join(cells[:6]), "n_cells": 6, "cells": "6/30"}
+            (d / rep / "filtered.events.json").write_text(json.dumps([row]))
+        (d / ".." / "datafiles.json").write_text(json.dumps(recs))
+        (tmp_path / "depth.tsv").write_text("\n".join(depth) + "\n")
+        (tmp_path / "tumor").write_text("\n".join(f"{r}_c{i}" for r in ("P1", "P1_v2") for i in range(10)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            H.main(["--data", str(d), "--depth", str(tmp_path / "depth.tsv"), "--out", str(tmp_path / "out"), "--tumor", str(tmp_path / "tumor")])
+        rows = {r: json.loads((tmp_path / "out" / r / "filtered.events.json").read_text())[0] for r in ("P1", "P1_v2", "Q")}
+        self.assertEqual({r: e["cells"] for r, e in rows.items()}, {"P1": "10/10", "P1_v2": "10/10", "Q": "10/30"})
+        self.assertEqual({e["n_normal_cells"] for e in rows.values()}, {0})
+
+
 if __name__ == "__main__":
     unittest.main()
