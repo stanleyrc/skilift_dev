@@ -75,7 +75,7 @@ class Rule(unittest.TestCase):
     def test_confirmed_deletion_is_written_with_its_part(self):
         d = {"A": {c: (0.8, 0.6, 90, None, None, {"t0": "partial, exon 1", "t1": "partial, exon 1", "t2": "whole gene"}.get(c)) for c in T}}
         ev, _, s = H.fix_events([], d, T, {"A": row("A", [], Variant="HOMDEL")})
-        self.assertEqual((ev[0]["cell_ids"], ev[0]["Variant"], ev[0]["confirmed_cells"], s[0]["added"]), ("t0,t1,t2", "HOMDEL (partial, exon 1 (2 cells); whole gene (1 cell))", 3, 3))
+        self.assertEqual((ev[0]["cell_ids"], ev[0]["Variant"], ev[0]["confirmed_cells"], s[0]["added"]), ("t0,t1,t2", "HOMDEL (2 cells: partial, exon 1; 1 cell: whole gene)", 3, 3))
         a = {"gene": "A", "vartype": "HOMDEL", "Variant": "HOMDEL"}
         self.assertEqual(H.fix_cell([], "t0", ev, d, {"A": a})[0]["Variant"], "HOMDEL (partial, exon 1)")
         self.assertEqual(H.fix_cell([a], "t5", ev, d, {"A": a}), [])

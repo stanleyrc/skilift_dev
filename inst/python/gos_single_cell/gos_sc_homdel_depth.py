@@ -73,7 +73,7 @@ def with_part(e, d, ids):
     if not n:
         return e
     k = sum(n.values())
-    text = next(iter(n)) if len(n) == 1 and k == len(ids) else "; ".join(f"{t} ({c} cell{'s' if c > 1 else ''})" for t, c in sorted(n.items(), key=lambda x: (-x[1], x[0])))
+    text = next(iter(n)) if len(n) == 1 and k == len(ids) else "; ".join(f"{c} cell{'s' if c > 1 else ''}: {t}" for t, c in sorted(n.items(), key=lambda x: (-x[1], x[0])))
     return dict(e, Variant=f"HOMDEL ({text})", deleted_part=text, confirmed_cells=k)
 
 
