@@ -70,20 +70,36 @@ class Rule(unittest.TestCase):
         with tempfile.TemporaryDirectory() as r:
             f = os.path.join(r, "d.tsv")
             write(f, "pair\tgene\tcopies\tmin_copies\tusable_kb\tstretch_copies\tedge_copies\na\tA\t1\t0.9\t90\t\t0.1\nb\tA\t1\t0.9\t90\t0.05\t\nc\tA\t1\t0.9\t90\t\t\n")
-            self.assertEqual(H.read_depth(f)["A"], {"a": (1, .9, 90, None, .1, None), "b": (1, .9, 90, .05, None, None), "c": (1, .9, 90, None, None, None)})
+            self.assertEqual(H.read_depth(f)["A"], {"a": (1, .9, 90, None, .1, None, None), "b": (1, .9, 90, .05, None, None, None), "c": (1, .9, 90, None, None, None, None)})
 
-    def test_confirmed_deletion_is_written_with_its_part(self):
-        d = {"A": {c: (0.8, 0.6, 90, None, None, {"t0": "partial, exon 1", "t1": "partial, exon 1", "t2": "whole gene"}.get(c)) for c in T}}
-        ev, _, s = H.fix_events([], d, T, {"A": row("A", [], Variant="HOMDEL")})
-        self.assertEqual((ev[0]["cell_ids"], ev[0]["Variant"], ev[0]["confirmed_cells"], s[0]["added"]), ("t0,t1,t2", "HOMDEL (2 cells: partial, exon 1; 1 cell: whole gene)", 3, 3))
+    def test_call_and_part(self):
+        P, Q = "partial, exon 1 of 9", ""
+        d = {"A": {c: (0.8, 0.6, 90, None, None, {"t0": "yes", "t1": "yes", "t2": "yes", "t3": "no"}.get(c), {"t0": P, "t1": P, "t2": Q}.get(c)) for c in T}}
+        d["A"]["t3"] = (0.0, 0.0, 90, None, None, "no", None)
+        ev, _, s = H.fix_events([row("A", ["t3"])], d, T)
+        self.assertEqual((ev[0]["cell_ids"], ev[0]["Variant"], ev[0]["partial_cells"], s[0]["added"], s[0]["no_call"]), ("t0,t1,t2", "HOMDEL (2 cells: partial, exon 1 of 9; 1 cell: whole gene)", 2, 3, 1))
         a = {"gene": "A", "vartype": "HOMDEL", "Variant": "HOMDEL"}
-        self.assertEqual(H.fix_cell([], "t0", ev, d, {"A": a})[0]["Variant"], "HOMDEL (partial, exon 1)")
-        self.assertEqual(H.fix_cell([a], "t5", ev, d, {"A": a}), [])
-        self.assertEqual(H.fix_tsg({"cells": T, "genes": {"A": [2] * 10}}, d)["genes"]["A"], [4] * 3 + [2] * 7)
+        self.assertEqual(H.fix_cell([], "t0", ev, d, {"A": a})[0]["Variant"], "HOMDEL (partial, exon 1 of 9)")
+        self.assertEqual(H.fix_cell([], "t2", ev, d, {"A": a})[0]["Variant"], "HOMDEL")
+        self.assertEqual((H.fix_cell([a], "t5", ev, d, {"A": a}), H.fix_cell([a], "t3", ev, d, {"A": a})), ([], []))
+        self.assertEqual(H.fix_tsg({"cells": T, "genes": {"A": [2] * 3 + [4] + [2] * 6}}, d)["genes"]["A"], [4] * 3 + [-1] + [2] * 6)
+        many = {"A": {c: (0.0, 0.0, 90, None, None, "no" if c == "t9" else None, None) for c in T}}  # recurrent on the whole gene, but not in a cell with the call "no"
+        self.assertEqual(H.fix_events([], many, T, {"A": row("A", [])})[0][0]["n_cells"], 9)
+
+    def test_row_without_a_class(self):
+        u = lambda ids, **k: dict({"gene": "A", "type": "SCNA", "vartype": "", "Variant": "", "segment_cn": 0, "cell_ids": ",".join(ids)}, **k)
+        d = {"A": {"t0": (0.0, 0.0, 90), "t1": (1.0, 0.9, 90), "t2": (2.1, 1.9, 90), "t3": (0.0, 0.0, 90)}}
+        ev, _, _ = H.fix_events([u(["t0", "t1", "t2"])], d, T)
+        self.assertEqual([(e["vartype"], e["cell_ids"], e["n_cells"], str(e["segment_cn"])) for e in ev], [("HOMDEL", "t0", 1, "0"), ("LOSS", "t1", 1, "1")])
+        ev, _, _ = H.fix_events([row("A", ["t3"]), u(["t0"]), u(["t2"])], d, T)  # joins the row of the gene
+        self.assertEqual([(e["vartype"], e["cell_ids"]) for e in ev], [("HOMDEL", "t0,t3")])
+        self.assertEqual([H.fix_cell([u([])], c, ev, d)[0:1] and H.fix_cell([u([])], c, ev, d)[0]["vartype"] for c in ("t0", "t1", "t2")], ["HOMDEL", "LOSS", []])
+        other = {"gene": "A", "type": "SCNA", "vartype": "", "segment_cn": 7}
+        self.assertEqual(H.fix_cell([other], "t1", ev, d), [other])
 
     def test_segment_size_of_refuted_cells_is_dropped(self):
         size = dict(broad_cn0=True, cn0_segment_mb_median=83.2, cn0_cells_measured=1)
-        d = {"A": {c: (0.8, 0.6, 90, None, None, "whole gene" if c == "t0" else None) for c in T}}
+        d = {"A": {c: (0.8, 0.6, 90, None, None, "yes" if c == "t0" else None) for c in T}}
         ev = H.fix_events([row("A", ["t5"], **size)], d, T)[0][0]
         self.assertEqual((ev["cell_ids"], "broad_cn0" in ev, "cn0_segment_mb_median" in ev), ("t0", False, False))
         d["A"]["t5"] = (0.1, 0.1, 90, None, None, None)

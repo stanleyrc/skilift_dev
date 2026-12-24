@@ -511,14 +511,18 @@ def short(label):
 
 def homdel_by_depth(carriers, row, depth):
     """Carriers of the "<gene> del" events by read depth (gos_sc_homdel_depth.py) instead of graph CN 0. carriers: event -> rows;
-    row: every tumor cell of the tree (the reads need no graph), so the count is out of n_tumour, not n_cn"""
+    row: every tumor cell of the tree (the reads need no graph), so the count is out of n_tumour, not n_cn. Returns the events in which most cells lose only part of the gene"""
     from gos_sc_homdel_depth import deleted_cells
 
-    leaf = {i: c for c, i in row.items()}
+    leaf, partial = {i: c for c, i in row.items()}, set()
     for g, (_, _, _, kind) in FOCAL_GENES.items():
         if kind == "del" and g in depth:
             r = deleted_cells(depth[g], [leaf[i] for i in carriers.get(f"{g} del", ())], list(row))
-            carriers[f"{g} del"] = {row[c] for c in r["kept"] + r["added"]}
+            on = r["kept"] + r["added"]
+            carriers[f"{g} del"] = {row[c] for c in on}
+            if on and 2 * sum(bool((depth[g].get(c) or ())[6:7] and depth[g][c][6]) for c in on) > len(on):
+                partial.add(f"{g} del")
+    return partial
 
 
 def patient_export(P, data, recs, arms, depth=None):
@@ -542,8 +546,7 @@ def patient_export(P, data, recs, arms, depth=None):
         n_cn += 1
         for k in calls:
             carriers[k].add(row[c])
-    if depth:
-        homdel_by_depth(carriers, row, depth)
+    partial = homdel_by_depth(carriers, row, depth) if depth else set()
     # --- driver SNVs (tier <= 2)
     try:
         ev = json.load(open(f"{data}/{P}/filtered.events.json"))
@@ -601,7 +604,7 @@ def patient_export(P, data, recs, arms, depth=None):
         pv = T.parent[v] if v >= 0 else -1
         events.append({
             "id": k,
-            "label": pretty(k),
+            "label": pretty(k) + (" (partial)" if k in partial else ""),
             "short": short(k),
             "class": event_class(k),
             "n": len(rows),

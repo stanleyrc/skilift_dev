@@ -362,6 +362,8 @@ def gene_alteration(inp, p, gene, snvs):
     else:
         n_hom = None
     parts, altered = [], False
+    hd = next((e for e in inp.events.get(p) or [] if e.get("gene") == gene and str(e.get("vartype")).upper() == "HOMDEL"), {})
+    part = f", only part of the gene in {hd['partial_cells']} of them" if hd.get("partial_cells") and len(hd.get("deleted_part", "").split("; ")) > 1 else f", {hd['deleted_part']}" if hd.get("partial_cells") else ""
     for s in sn:
         altered = True
         parts.append(f"{s['variant']} in {pct(s['frac'])} of cells" if s.get("frac") is not None else f"{s['variant']}")
@@ -376,11 +378,11 @@ def gene_alteration(inp, p, gene, snvs):
             n_t = max(inp.aligned["patients"].get(p, {}).get("n_tumour") or 0, ncodes)
             f_hom = n_hom_cells / n_t
             one = n_loss_cells - n_hom_cells
-            parts.append(f"{kind} in {pct(f_hom)} of tumour cells ({n_hom_cells}/{n_t} cells; {'truncal' if f_hom >= TRUNCAL_FRAC else 'subclonal'})" + (f"; loss of one copy in {one} more" if one else ""))
+            parts.append(f"{kind} in {pct(f_hom)} of tumour cells ({n_hom_cells}/{n_t} cells; {'truncal' if f_hom >= TRUNCAL_FRAC else 'subclonal'}{part})" + (f"; loss of one copy in {one} more" if one else ""))
         else:
             parts.append(f"{kind} in {pct(nloss)} of tumour cells ({n_loss_cells}/{ncodes} cells; {'truncal' if nloss >= TRUNCAL_FRAC else 'subclonal'})")
         if n_hom_cells >= MIN_EVENT_CELLS and kind.startswith("loss"):
-            parts.append(f"of which homozygous deletion in {n_hom_cells} cells ({pct(n_hom)})")
+            parts.append(f"of which homozygous deletion in {n_hom_cells} cells ({pct(n_hom)}{part})")
     num = {"gene": gene, "loss_frac": fnum(nloss), "homdel_frac": fnum(n_hom), "snvs": [(s["variant"], s["frac"]) for s in sn]}
     if codes is None and not sn:
         return None, f"{gene}: allelic CN not available (no tsg_loss entry) and no SNV recorded", num
