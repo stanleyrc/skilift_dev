@@ -39,6 +39,9 @@ from collections import Counter, defaultdict
 import numpy as np
 from scipy import stats
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gos_sc_homdel_depth import headline_rows, is_homdel  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = "/gpfs/commons/projects/imielinski_web/sclarke/gOS_GBM_sc"
 PATIENTS = ["BWH69", "BWH70", "BWH75", "MGH285", "MGH301", "MGH302", "MGH303", "MGH304", "MGH305"]
@@ -143,6 +146,15 @@ class Inputs:
                     store[p] = jload(f"{data}/{p}/{rel}")
                 except Exception:
                     store[p] = None
+        # deletions without enough support stay in the tables; a sentence counts them as a loss of one copy
+        self.unsupported = {}
+        for p, events in self.events.items():
+            if events is None:
+                continue
+            split = lambda rows: {(e["gene"], c) for e in rows if is_homdel(e) for c in str(e.get("cell_ids") or "").split(",") if c}
+            keep = headline_rows(events)
+            self.unsupported[p] = split(events) - split(keep)
+            self.events[p] = keep
 
     def leaves(self, p):
         return self.aligned["patients"][p]["tree"]["leaves"]
@@ -182,7 +194,8 @@ class Inputs:
         if not t or gene not in t["genes"]:
             return None
         normal = t.get("normal") or [0] * len(t["cells"])
-        return {c: code for c, code, nrm in zip(t["cells"], t["genes"][gene], normal) if not nrm}
+        weak = self.unsupported.get(p, set())
+        return {c: 2 if code == 4 and (gene, c) in weak else code for c, code, nrm in zip(t["cells"], t["genes"][gene], normal) if not nrm}
 
 
 # ---------------------------------------------------------------- state <-> genotype tests
@@ -364,8 +377,6 @@ def gene_alteration(inp, p, gene, snvs):
     parts, altered = [], False
     hd = next((e for e in inp.events.get(p) or [] if e.get("gene") == gene and str(e.get("vartype")).upper() == "HOMDEL"), {})
     part = f", only part of the gene in {hd['partial_cells']} of them" if hd.get("partial_cells") and len(hd.get("deleted_part", "").split("; ")) > 1 else f", {hd['deleted_part']}" if hd.get("partial_cells") else ""
-    if hd.get("unconfirmed_cells"):
-        part += f", {hd['unconfirmed_cells']} unconfirmed"
     for s in sn:
         altered = True
         parts.append(f"{s['variant']} in {pct(s['frac'])} of cells" if s.get("frac") is not None else f"{s['variant']}")

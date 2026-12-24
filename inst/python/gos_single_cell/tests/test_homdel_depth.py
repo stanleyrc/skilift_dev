@@ -70,7 +70,7 @@ class Rule(unittest.TestCase):
         with tempfile.TemporaryDirectory() as r:
             f = os.path.join(r, "d.tsv")
             write(f, "pair\tgene\tcopies\tmin_copies\tusable_kb\tstretch_copies\tedge_copies\na\tA\t1\t0.9\t90\t\t0.1\nb\tA\t1\t0.9\t90\t0.05\t\nc\tA\t1\t0.9\t90\t\t\n")
-            self.assertEqual(H.read_depth(f)["A"], {"a": (1, .9, 90, None, .1, None, None, None), "b": (1, .9, 90, .05, None, None, None, None), "c": (1, .9, 90, None, None, None, None, None)})
+            self.assertEqual(H.read_depth(f)["A"], {"a": (1, .9, 90, None, .1, None, None, None, False), "b": (1, .9, 90, .05, None, None, None, None, False), "c": (1, .9, 90, None, None, None, None, None, False)})
 
     def test_call_and_part(self):
         P, Q = "partial, exon 1 of 9", ""
@@ -86,22 +86,27 @@ class Rule(unittest.TestCase):
         many = {"A": {c: (0.0, 0.0, 90, None, None, "no" if c == "t9" else None, None) for c in T}}  # recurrent on the whole gene, but not in a cell with the call "no"
         self.assertEqual(H.fix_events([], many, T, {"A": row("A", [])})[0][0]["n_cells"], 9)
 
-    def test_unconfirmed_cells(self):
-        P, U = "partial, exon 1 of 9", "one cell"
-        cell = lambda call=None, part=None, alone=None: (0.0, 0.0, 90, None, None, call, part, alone)
+    def test_support_and_headline(self):
+        P, R, S, U = "partial, exon 1 of 9", "ends joined by reads", "same ends in 2 cells, no reads join them", "one cell"
+        cell = lambda support, headline=False, part=None: (0.0, 0.0, 90, None, None, None if support == U else "yes", part, support, headline)
         a = {"gene": "A", "vartype": "HOMDEL", "Variant": "HOMDEL"}
-        text = lambda ids, d: [H.fix_events([row("A", ids)], {"A": d}, T)[0][0].get(k) for k in ("Variant", "partial_cells", "unconfirmed_cells")]
-        d = {"t0": cell(alone=U), "t1": cell(alone=U), "t2": cell("yes"), "t3": cell(part=P, alone=U), "n1": cell(alone=U)}
-        self.assertEqual(text(["t0"], {"t0": d["t0"]}), ["HOMDEL (one cell, unconfirmed)", None, 1])
-        self.assertEqual(text(["t0", "t1"], {k: d[k] for k in ("t0", "t1")}), ["HOMDEL (2 cells, each unconfirmed)", None, 2])
-        self.assertEqual(text(["t0", "t2"], {k: d[k] for k in ("t0", "t2")}), ["HOMDEL (1 of 2 cells unconfirmed)", None, 1])
-        self.assertEqual(text(["t3"], {"t3": d["t3"]}), ["HOMDEL (partial, exon 1 of 9; one cell, unconfirmed)", 1, 1])
-        self.assertEqual(text(["n1"], {"n1": d["n1"]}), ["HOMDEL (one cell, unconfirmed)", None, 1])  # only a normal cell
-        self.assertEqual(text(["t2"], {"t2": d["t2"]}), [None, None, None])
-        ev = [row("A", ["t0", "t2"])]
-        self.assertEqual([H.fix_cell([a], c, ev, {"A": d})[0]["Variant"] for c in ("t0", "t2")], ["HOMDEL (one cell, unconfirmed)", "HOMDEL"])
-        old = dict(row("A", ["t2"]), unconfirmed_cells=3, partial_cells=2, deleted_part="x")  # a second run does not keep the old text fields
-        self.assertFalse({"unconfirmed_cells", "partial_cells", "deleted_part"} & set(H.fix_events([old], {"A": d}, ["t2"])[0][0]))
+        d = {"t0": cell(U), "t1": cell(U), "t2": cell(R, True), "t3": cell(U, part=P), "t4": cell(S), "t5": cell(S, part=P), "t6": cell(R, True, P), "n1": cell(U)}
+        got = lambda *ids: H.fix_events([row("A", list(ids), cells="1/50")], {"A": {c: d[c] for c in ids}}, T)[0][0]
+        for ids, want in ((["t0"], "one cell, unconfirmed"), (["n1"], "one cell, unconfirmed"), (["t0", "t1"], "2 cells, each unconfirmed"), (["t2"], R), (["t6"], P + ", " + R),
+                          (["t3"], P + ", one cell, unconfirmed"), (["t0", "t2"], "1 cell: whole gene, " + R + "; 1 cell: whole gene, unconfirmed"),
+                          (["t0", "t1", "t5"], "2 cells: whole gene, each unconfirmed; 1 cell: " + P + ", " + S)):
+            self.assertEqual(got(*ids)["Variant"], f"HOMDEL ({want})")
+        self.assertEqual([got(*i)["headline_cells"] for i in (["t0"], ["t2"], ["t4", "t2"])], [0, 1, 1])
+        self.assertEqual((got("t0", "t1", "t2")["unconfirmed_cells"], got("t3", "t2")["partial_cells"]), (2, 1))
+        self.assertIsNone(H.headline_row(got("t0", "t4")))
+        self.assertEqual(H.headline_row(got("t2")), got("t2"))
+        h = H.headline_row(got("t0", "t2", "t5", "t6"))
+        self.assertEqual((h["cell_ids"], h["n_cells"], h["cells"], h["deleted_part"], h["partial_cells"], "unconfirmed_cells" in h), ("t2,t6", 2, "2/10", "1 cell: whole gene; 1 cell: partial, exon 1 of 9", 1, False))
+        amp, old = {"gene": "B", "vartype": "AMP"}, row("C", ["t1"])  # other rows, and a table without the column, are left alone
+        self.assertEqual(H.headline_rows([amp, old, got("t0")]), [amp, old])
+        self.assertNotIn("headline_cells", H.fix_events([row("A", ["t0"])], {"A": {"t0": (0.0, 0.0, 90)}}, T)[0][0])
+        self.assertEqual(H.fix_events([row("A", ["t2", "t9"])], {"A": {"t2": d["t2"]}}, T)[0][0]["headline_cells"], 1)  # a cell that was not measured has no support
+        self.assertEqual([H.fix_cell([a], c, [row("A", ["t0", "t2"])], {"A": d})[0]["Variant"] for c in ("t0", "t2")], ["HOMDEL (one cell, unconfirmed)", f"HOMDEL ({R})"])
 
     def test_row_without_a_class(self):
         u = lambda ids, **k: dict({"gene": "A", "type": "SCNA", "vartype": "", "Variant": "", "segment_cn": 0, "cell_ids": ",".join(ids)}, **k)

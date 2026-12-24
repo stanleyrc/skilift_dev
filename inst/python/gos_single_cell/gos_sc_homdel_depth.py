@@ -13,8 +13,10 @@ lie in it and are empty too (edge_copies). A deletion that the graph does not ha
 piece of it that lies in an empty stretch of at least 100 kb (stretch_copies).
 The optional column "call" holds a decision made for the cell with more than the depth of the gene (ends of the empty interval, reads that join them, the same ends in other cells):
 "yes" is written whatever the depth of the gene says, "no" is never written (no call). The optional column "part" names what is lost when it is not the whole gene, e.g.
-"partial, exons 1-29 of 58"; it is shown in the Variant text of the row, with the number of cells. The optional column "alone" is filled when nothing but the depth of
-this one cell supports the deletion (no read joins its ends, no other cell has the same ends): "one cell, unconfirmed" in the Variant text, unconfirmed_cells in the row.
+"partial, exons 1-29 of 58"; it is shown in the Variant text of the row, with the number of cells. The optional column "support" says what
+supports the deletion besides the depth of the cell, and is shown there too: "ends joined by reads", "same ends in n cells, no reads join them", or "one cell" when there
+is nothing else (shown as "one cell, unconfirmed", counted in unconfirmed_cells). The optional column "headline" is 1 when the support is enough for a headline or a driver
+sentence: headline_cells in the row; headline_row() gives the row that such a sentence may use.
 A copy-number row without a class at graph copy number 0 is a deletion call of the graph like any other: its deleted cells join the HOMDEL row of the gene; cells with one copy
 (PRESENT to ONE copies) stay as a LOSS row (class_by "read depth"), the others leave it.
   in between, or < MIN_KB readable     no call: never shown as deleted, never counted as "not deleted"
@@ -28,7 +30,7 @@ Deletions the graph does not have are added when at least RECURRENT (5) tumor ce
 alone, when at least RECURRENT cells and RECURRENT_SHARE (10%) of the tumor cells of the patient are empty: up to 1.5% of one-copy genes are empty by amplification dropout, and with the 5-cell limit alone that adds
 false deletions in large tumors. 10% is also the limit gOS uses for a strong deletion. The table comes from sc_gene_depth() (R/single-cell-homdel-depth.R).
 
-Input:  --depth   tsv: pair, gene, copies, min_copies, usable_kb[, stretch_copies, edge_copies, call, part, alone]  (pair = the cell id used in the report)
+Input:  --depth   tsv: pair, gene, copies, min_copies, usable_kb[, stretch_copies, edge_copies, call, part, support, headline]  (pair = the cell id used in the report)
         --data    gOS data dir; --patients report ids (any report, not only the plain patient names)
         --tumor   optional: one cell id per line, the tumor cells to count. Versions of one patient differ in which extra cells they
                   carry; with this list they all give the same count. A report with none of its cells in the list counts its
@@ -68,24 +70,74 @@ def called(d):
     return d[5] if d is not None and len(d) > 5 else None
 
 
-def with_part(e, d, ids):
-    """The event row e with, in its Variant text, the lost part of the gene when it is not the whole gene in every one of the cells ids, and the cells that
-    nothing else supports"""
-    e = {k: v for k, v in e.items() if k not in ("deleted_part", "partial_cells", "unconfirmed_cells")}
+PART_FIELDS = ("deleted_part", "partial_cells", "unconfirmed_cells", "headline_cells", "headline_cell_ids", "headline_part", "headline_partial_cells")
+
+
+def group_text(part, support, n, only):
+    """One group of n cells with the same lost part and support; only: the row has no other group"""
+    alone = support == "one cell"
+    words = [part or (None if only else "whole gene"), ("one cell, unconfirmed" if n == 1 else f"{n} cells, each unconfirmed") if alone and only else ("unconfirmed" if n == 1 else "each unconfirmed") if alone else support or None]
+    return ("" if only else f"{n} cell{'s' if n > 1 else ''}: ") + ", ".join(w for w in words if w)
+
+
+def lost_part(parts):
+    """(text, number of cells with a partial deletion) for the lost parts of some cells (None = whole gene)"""
     n = {}
-    for c in ids:
-        t = (d.get(c) or ())[6:7]
-        t = t[0] if t and t[0] else None
+    for t in parts:
         n[t] = n.get(t, 0) + 1
     k = sum(v for t, v in n.items() if t)
-    u = sum(bool((d.get(c) or ())[7:8] and d[c][7]) for c in ids)
-    alone = "one cell, unconfirmed" if u == len(ids) == 1 else f"{u} cells, each unconfirmed" if u == len(ids) else f"{u} of {len(ids)} cells unconfirmed"
-    if u:
-        e = dict(e, Variant=f"HOMDEL ({alone})", unconfirmed_cells=u)
     if not k:
+        return None, 0
+    return next(iter(n)) if len(n) == 1 else "; ".join(f"{c} cell{'s' if c > 1 else ''}: {t or 'whole gene'}" for t, c in sorted(n.items(), key=lambda x: (-x[1], x[0] or ""))), k
+
+
+def with_part(e, d, ids):
+    """The event row e with, in its Variant text, the lost part of the gene when it is not the whole gene in every one of the cells ids, and what supports the
+    deletion. d: depth of the gene, cell -> tuple; a table without the column support adds no support fields"""
+    e = {k: v for k, v in e.items() if k not in PART_FIELDS}
+    col = lambda c, i: (d.get(c) or ())[i:i + 1]
+    part = {c: (col(c, 6) or (None,))[0] or None for c in ids}
+    support = {c: (col(c, 7) or (None,))[0] or None for c in ids}
+    groups = {}
+    for c in ids:
+        groups[(part[c], support[c])] = groups.get((part[c], support[c]), 0) + 1
+    if any(p or s for p, s in groups):
+        order = sorted(groups.items(), key=lambda x: (-x[1], x[0][0] or "", x[0][1] or ""))
+        e["Variant"] = "HOMDEL (" + "; ".join(group_text(p, s, n, len(groups) == 1) for (p, s), n in order) + ")"
+    text, k = lost_part(part.values())
+    if k:
+        e.update(deleted_part=text, partial_cells=k)
+    if sum(s == "one cell" for s in support.values()):
+        e["unconfirmed_cells"] = sum(s == "one cell" for s in support.values())
+    if any(len(v) > 7 and v[7] is not None for v in d.values()):
+        good = [c for c in ids if (col(c, 8) or (False,))[0]]
+        e["headline_cells"] = len(good)
+        if 0 < len(good) < len(ids):
+            text, k = lost_part(part[c] for c in good)
+            e.update(headline_cell_ids=",".join(good), headline_part=text, headline_partial_cells=k)
+    return e
+
+
+def headline_row(e):
+    """The row as a headline or a driver sentence may use it: only the cells with enough support; None when there is none. Other rows are returned as they are"""
+    if not is_homdel(e) or "headline_cells" not in e:
         return e
-    text = next(iter(n)) if len(n) == 1 else "; ".join(f"{c} cell{'s' if c > 1 else ''}: {t or 'whole gene'}" for t, c in sorted(n.items(), key=lambda x: (-x[1], x[0] or "")))
-    return dict(e, Variant=f"HOMDEL ({text}{'; ' + alone if u else ''})", deleted_part=text, partial_cells=k)
+    if not e["headline_cells"]:
+        return None
+    if not e.get("headline_cell_ids"):
+        return e
+    n, total = e["headline_cells"], str(e.get("cells") or "").rpartition("/")[2]
+    r = {k: v for k, v in e.items() if k not in PART_FIELDS}
+    r.update(cell_ids=e["headline_cell_ids"], n_cells=n, n_normal_cells=0, Variant="HOMDEL")
+    if total.isdigit() and int(total):
+        r.update(cells=f"{n}/{total}", cell_fraction=round(n / int(total), 3))
+    if e.get("headline_partial_cells"):
+        r.update(deleted_part=e["headline_part"], partial_cells=e["headline_partial_cells"])
+    return r
+
+
+def headline_rows(events):
+    return [r for r in map(headline_row, events or []) if r]
 
 
 def graph_verdict(d):
@@ -110,7 +162,7 @@ def read_depth(path):
     with open(path) as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
             c, m, s, e = (None if r.get(k) in (None, "", "NA") else float(r[k]) for k in ("copies", "min_copies", "stretch_copies", "edge_copies"))
-            out.setdefault(r["gene"], {})[r["pair"]] = (c, c if m is None else m, float(r["usable_kb"] or 0), s, e, r.get("call") or None, r.get("part") or None, r.get("alone") or None)
+            out.setdefault(r["gene"], {})[r["pair"]] = (c, c if m is None else m, float(r["usable_kb"] or 0), s, e, r.get("call") or None, r.get("part") or None, r.get("support"), r.get("headline") in ("1", "1.0"))
     return out
 
 
