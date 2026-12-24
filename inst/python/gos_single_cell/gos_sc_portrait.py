@@ -661,8 +661,9 @@ def build(args):
                 continue
             if mine["informative"]:
                 a = mine["table"]
-                t = f"{mine['n_carriers']} carriers vs {mine['n_noncarriers']} non-carriers with RNA: {state}-like {pct(mine['frac_carriers'])} vs {pct(mine['frac_noncarriers'])}, Fisher OR {mine['or']:.2f} ({pfmt(mine['p'])})."
-                v = "consistent" if (mine["p"] < 0.05 and mine["or"] > 1) else "inconsistent" if (mine["p"] < 0.05 and mine["or"] < 1) else "not_testable"
+                t = f"{mine['n_carriers']} carriers vs {mine['n_noncarriers']} non-carriers with RNA: {state}-like {pct(mine['frac_carriers'])} vs {pct(mine['frac_noncarriers'])}, Fisher OR {'not finite (an empty cell in the table)' if mine['or'] is None else format(mine['or'], '.2f')} ({pfmt(mine['p'])})."
+                up = mine["frac_carriers"] - mine["frac_noncarriers"]  # same sign as log OR, also when the OR is not finite
+                v = "consistent" if (mine["p"] < 0.05 and up > 0) else "inconsistent" if (mine["p"] < 0.05 and up < 0) else "not_testable"
                 if v == "not_testable":
                     t += " Not significant in this patient alone (underpowered)."
                 checks[key] = (v, t, {"table": a, "or": mine["or"], "p": mine["p"]}, {"scview": "eventassoc", "evassoc": event.replace(" loss", " homdel")})
