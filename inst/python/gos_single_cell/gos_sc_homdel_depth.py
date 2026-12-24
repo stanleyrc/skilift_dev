@@ -11,7 +11,9 @@ A deletion the graph has is checked on the emptiest full 50-kb piece of the gene
 (min_copies), so a deletion of part of a gene stays; the piece may run past the end of the gene when at least 10 readable kb of the gene
 lie in it and are empty too (edge_copies). A deletion that the graph does not have is added on the whole gene (copies), or on a 50-kb
 piece of it that lies in an empty stretch of at least 100 kb (stretch_copies).
-The last two columns are meant for cells without heavy amplification dropout, where empty stretches of 100 kb are common: leave them empty for a cell with
+A deletion that was settled cell by cell from the reads (ends, copies inside, clade) can be given in the optional column "confirmed", as the text to show,
+e.g. "partial, exons 1-29". It is written whatever the rules say, for any gene, and the row says how many cells came in this way (confirmed_cells).
+The columns stretch_copies and edge_copies are meant for cells without heavy amplification dropout, where empty stretches of 100 kb are common: leave them empty for a cell with
 more than 20 such stretches in its whole genome (the limit comes from normal cells). Without them the older rule applies.
   in between, or < MIN_KB readable     no call: never shown as deleted, never counted as "not deleted"
   cell or gene not in the table        not measured: the graph call is left as it is and counted (depth_not_measured_cells)
@@ -24,7 +26,7 @@ Deletions the graph does not have are added when at least RECURRENT (5) tumor ce
 alone, when at least RECURRENT cells and RECURRENT_SHARE (10%) of the tumor cells of the patient are empty: up to 1.5% of one-copy genes are empty by amplification dropout, and with the 5-cell limit alone that adds
 false deletions in large tumors. 10% is also the limit gOS uses for a strong deletion. The table comes from sc_gene_depth() (R/single-cell-homdel-depth.R).
 
-Input:  --depth   tsv: pair, gene, copies, min_copies, usable_kb[, stretch_copies, edge_copies]  (pair = the cell id used in the report)
+Input:  --depth   tsv: pair, gene, copies, min_copies, usable_kb[, stretch_copies, edge_copies, confirmed]  (pair = the cell id used in the report)
         --data    gOS data dir; --patients report ids (any report, not only the plain patient names)
         --tumor   optional: one cell id per line, the tumor cells to count. Versions of one patient differ in which extra cells they
                   carry; with this list they all give the same count. A report with none of its cells in the list counts its
@@ -58,9 +60,26 @@ def is_empty(copies):
     return copies is not None and copies == copies and copies < EMPTY
 
 
+def confirmed(d):
+    """Text of a deletion settled by hand from the reads of this cell, or None"""
+    return d[5] if d is not None and len(d) > 5 else None
+
+
+def with_part(e, d, ids):
+    """The event row e with the deleted part of the gene in its Variant text, for the cells ids that have one"""
+    n = {}
+    for t in filter(None, (confirmed(d.get(c)) for c in ids)):
+        n[t] = n.get(t, 0) + 1
+    if not n:
+        return e
+    k = sum(n.values())
+    text = next(iter(n)) if len(n) == 1 and k == len(ids) else "; ".join(f"{t} ({c} cell{'s' if c > 1 else ''})" for t, c in sorted(n.items(), key=lambda x: (-x[1], x[0])))
+    return dict(e, Variant=f"HOMDEL ({text})", deleted_part=text, confirmed_cells=k)
+
+
 def graph_verdict(d):
     """verdict() on a deletion the graph has. d: (copies, min_copies, usable_kb[, stretch_copies, edge_copies]) of one cell and gene"""
-    return True if len(d) > 4 and is_empty(d[4]) else verdict(d[1], d[2])
+    return True if confirmed(d) or len(d) > 4 and is_empty(d[4]) else verdict(d[1], d[2])
 
 
 def jload(*path):
@@ -78,7 +97,7 @@ def read_depth(path):
     with open(path) as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
             c, m, s, e = (None if r.get(k) in (None, "", "NA") else float(r[k]) for k in ("copies", "min_copies", "stretch_copies", "edge_copies"))
-            out.setdefault(r["gene"], {})[r["pair"]] = (c, c if m is None else m, float(r["usable_kb"] or 0), s, e)
+            out.setdefault(r["gene"], {})[r["pair"]] = (c, c if m is None else m, float(r["usable_kb"] or 0), s, e, r.get("confirmed") or None)
     return out
 
 
@@ -93,6 +112,7 @@ def deleted_cells(gene_depth, carriers, tumor):
     long = {c for c in measured if len(gene_depth[c]) > 3 and is_empty(gene_depth[c][3])}  # part of the gene, in a long empty stretch
     if len(long) >= RECURRENT:
         added |= long - set(carriers)
+    added |= {c for c in measured if confirmed(gene_depth[c])} - set(carriers)
     unmeasured = set(carriers) - done
     return {"kept": sorted(unmeasured | {c for c in done if v[c]}), "refuted": sorted(c for c in done if v[c] is False),
             "no_call": sorted(c for c in done if v[c] is None), "added": sorted(added), "not_measured": sorted(unmeasured)}
@@ -126,6 +146,9 @@ def fix_events(events, depth, tumor, templates=None, keep_total=False, uncounted
                         "normal_removed": sum(c not in tumor for c in r["refuted"] + r["no_call"])})
         old = re.search(r"/(\d+)$", str(e.get("cells") or ""))
         total = int(old[1]) if keep_total and before and old and int(old[1]) >= len(nt) else len(tumor)
+        e = with_part(e, depth.get(e["gene"], {}), nt)
+        if r["added"] and not r["kept"]:  # the size of the graph's segment was measured in cells that are no longer in the row
+            e = {k: v for k, v in e.items() if not k.startswith("cn0_") and k != "broad_cn0"}
         return dict(e, cell_ids=",".join(ids), n_cells=len(nt), n_normal_cells=len(set(ids) - tumor - set(uncounted)), cells=f"{len(nt)}/{total}",
                     cell_fraction=round(len(nt) / total, 3) if total else None, homdel_by="read depth",
                     depth_refuted_cells=len(r["refuted"]), depth_no_call_cells=len(r["no_call"]), depth_added_cells=len(r["added"]) + len(r["own_file"]),
@@ -157,7 +180,8 @@ def fix_cell(events, cell, patient_events, depth, templates=None):
     named = [e["gene"] for e in patient_events if is_homdel(e) and cell in str(e.get("cell_ids") or "").split(",")]
     out = [e for e in events if not is_homdel(e) or e["gene"] in named or stays(e)]
     have = {e["gene"] for e in out if is_homdel(e)}
-    return out + [dict((templates or {})[g], id=cell, sample=cell) for g in named if g not in have and g in (templates or {})]
+    out += [dict((templates or {})[g], id=cell, sample=cell) for g in named if g not in have and g in (templates or {})]
+    return [with_part(e, depth.get(e["gene"], {}), [cell]) if is_homdel(e) else e for e in out]
 
 
 def fix_tsg(patient, depth):

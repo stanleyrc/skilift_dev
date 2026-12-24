@@ -70,7 +70,24 @@ class Rule(unittest.TestCase):
         with tempfile.TemporaryDirectory() as r:
             f = os.path.join(r, "d.tsv")
             write(f, "pair\tgene\tcopies\tmin_copies\tusable_kb\tstretch_copies\tedge_copies\na\tA\t1\t0.9\t90\t\t0.1\nb\tA\t1\t0.9\t90\t0.05\t\nc\tA\t1\t0.9\t90\t\t\n")
-            self.assertEqual(H.read_depth(f)["A"], {"a": (1, .9, 90, None, .1), "b": (1, .9, 90, .05, None), "c": (1, .9, 90, None, None)})
+            self.assertEqual(H.read_depth(f)["A"], {"a": (1, .9, 90, None, .1, None), "b": (1, .9, 90, .05, None, None), "c": (1, .9, 90, None, None, None)})
+
+    def test_confirmed_deletion_is_written_with_its_part(self):
+        d = {"A": {c: (0.8, 0.6, 90, None, None, {"t0": "partial, exon 1", "t1": "partial, exon 1", "t2": "whole gene"}.get(c)) for c in T}}
+        ev, _, s = H.fix_events([], d, T, {"A": row("A", [], Variant="HOMDEL")})
+        self.assertEqual((ev[0]["cell_ids"], ev[0]["Variant"], ev[0]["confirmed_cells"], s[0]["added"]), ("t0,t1,t2", "HOMDEL (partial, exon 1 (2 cells); whole gene (1 cell))", 3, 3))
+        a = {"gene": "A", "vartype": "HOMDEL", "Variant": "HOMDEL"}
+        self.assertEqual(H.fix_cell([], "t0", ev, d, {"A": a})[0]["Variant"], "HOMDEL (partial, exon 1)")
+        self.assertEqual(H.fix_cell([a], "t5", ev, d, {"A": a}), [])
+        self.assertEqual(H.fix_tsg({"cells": T, "genes": {"A": [2] * 10}}, d)["genes"]["A"], [4] * 3 + [2] * 7)
+
+    def test_segment_size_of_refuted_cells_is_dropped(self):
+        size = dict(broad_cn0=True, cn0_segment_mb_median=83.2, cn0_cells_measured=1)
+        d = {"A": {c: (0.8, 0.6, 90, None, None, "whole gene" if c == "t0" else None) for c in T}}
+        ev = H.fix_events([row("A", ["t5"], **size)], d, T)[0][0]
+        self.assertEqual((ev["cell_ids"], "broad_cn0" in ev, "cn0_segment_mb_median" in ev), ("t0", False, False))
+        d["A"]["t5"] = (0.1, 0.1, 90, None, None, None)
+        self.assertTrue(H.fix_events([row("A", ["t5"], **size)], d, T)[0][0]["broad_cn0"])
 
     def test_empty_piece_past_the_end_of_the_gene_keeps_a_call(self):
         d = {"A": {"t0": (1.0, 0.8, 90, None, 0.1), "t1": (1.0, 0.8, 90, None, 0.4), "t2": (0.0, 0.0, 14, None, 0.0), "t3": (0.0, 0.0, 14, None, None)}}
