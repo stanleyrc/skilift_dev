@@ -13,7 +13,7 @@
 #'
 #' @param cells data.table: pair, patient, normal (logical), ploidy, and cov_col (path of a 1-kb coverage rds with field)
 #' @param genes data.table: gene, chr, start, end (no chr prefix)
-#' @param out output tsv: pair, gene, copies (whole gene), min_copies (emptiest 50-kb piece), usable_kb
+#' @param out output tsv: pair, gene, copies (whole gene), min_copies (emptiest full 50-kb piece, or the gene itself if shorter), usable_kb
 #' @param cov_col column of cells holding the coverage path
 #' @param field raw count column of the coverage
 #' @param mask optional rds / GRanges of bins to leave out
@@ -42,10 +42,20 @@ sc_gene_depth <- function(cells, genes, out = NULL, cov_col = "tumor_dryclean_co
         GenomicRanges::GRanges(genes$chr, IRanges::IRanges(pmax(1, round(genes$start - pad)), round(genes$end + pad))),
         GenomicRanges::GRanges(chr, IRanges::ranges(grid))))
     hit <- hit[!masked[hit$subjectHits], ]
-    ## 50-kb pieces of each gene, once from its start and once shifted by half a piece, to see a deletion of part of a gene
-    off <- bin_start[hit$subjectHits] - round(genes$start - pad)[hit$queryHits]
-    pieces <- rbind(data.table::data.table(i = seq_len(nrow(hit)), piece = off %/% 5e4),
-                    data.table::data.table(i = seq_len(nrow(hit)), piece = (off + 2.5e4) %/% 5e4 + 1e6))
+    ## to see a deletion of part of a gene: every full 50-kb piece, in steps of 25 kb and one at the end, and the gene itself if it is
+    ## shorter. Never a cut-off rest at the edge: 20-25 kb are empty by amplification dropout far more often than 50 kb.
+    from <- round(genes$start - pad); to <- round(genes$end + pad)
+    win <- data.table::rbindlist(lapply(seq_len(nrow(genes)), function(g) {
+        w <- unique(c(seq(from[g], max(from[g], to[g] - 5e4), by = 2.5e4), max(from[g], to[g] - 5e4)))
+        x <- data.table::data.table(g = g, from = w, to = pmin(w + 5e4, to[g]))
+        if (pad[g] > 0) x <- rbind(x, data.table::data.table(g = g, from = genes$start[g], to = genes$end[g]))
+        x
+    }))
+    off <- bin_start[hit$subjectHits]; by_gene <- split(seq_len(nrow(hit)), factor(hit$queryHits, seq_len(nrow(genes))))
+    pieces <- data.table::rbindlist(lapply(seq_len(nrow(win)), function(k) {
+        i <- by_gene[[win$g[k]]]
+        data.table::data.table(i = i[off[i] + 999 >= win$from[k] & off[i] < win$to[k]], piece = k)
+    }))
     bins <- sort(unique(hit$subjectHits)); hit$b <- match(hit$subjectHits, bins)
     read1 <- function(f) {
         x <- readRDS(f)

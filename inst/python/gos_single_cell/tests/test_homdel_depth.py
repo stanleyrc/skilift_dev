@@ -97,13 +97,38 @@ class Rule(unittest.TestCase):
         self.assertEqual((s[0]["not_measured"], s[0]["refuted"], s[0]["no_call"]), (2, 5, 0))
         self.assertEqual(H.fix_events([row("Z", T[:2])], d, T)[0][0]["cell_ids"], ",".join(T[:2]))
 
-    def test_cell_file_follows_the_patient_file(self):
+    def test_cell_file_is_decided_by_the_reads_of_the_cell(self):
         amp = {"gene": "EGFR", "vartype": "AMP"}
         a, b = {"gene": "A", "vartype": "HOMDEL"}, {"gene": "B", "vartype": "HOMDEL"}
         pat = [row("B", ["c1"]), row("A", ["c2"])]
-        self.assertEqual(H.fix_cell([amp, a], "c1", pat, {"B": b}), [amp, dict(b, id="c1", sample="c1")])
-        self.assertEqual(H.fix_cell([amp, a], "c3", pat, {"B": b}), [amp])
-        self.assertEqual(H.fix_cell([amp, a], "c2", pat, {"B": b}), [amp, a])
+        d = {"A": {"c1": (1.0, 1.0, 50), "c2": (0.0, 0.0, 50), "c3": (0.0, 0.0, 50), "c4": (0.4, 0.4, 50)}, "B": {"c1": (0.0, 0.0, 50)}}
+        self.assertEqual(H.fix_cell([amp, a], "c1", pat, d, {"B": b}), [amp, dict(b, id="c1", sample="c1")])  # not empty; added
+        self.assertEqual(H.fix_cell([amp, a], "c2", pat, d, {"B": b}), [amp, a])
+        self.assertEqual(H.fix_cell([amp, a], "c3", pat, d, {"B": b}), [amp, a])  # empty, although the patient file does not name it
+        self.assertEqual(H.fix_cell([amp, a], "c4", pat, d, {"B": b}), [amp])  # no call
+        self.assertEqual(H.fix_cell([amp, a], "c5", pat, d, {"B": b}), [amp, a])  # not measured
+
+    def test_deletion_only_in_the_cell_file_reaches_the_patient_file(self):
+        d = {"A": dict(flat(1.0), t0=(0.0, 0.0, 50), t1=(0.0, 0.0, 50))}
+        ev, _, s = H.fix_events([row("A", T[:1])], d, T, own={"A": ["t0", "t1", "t2", "zz"]})
+        self.assertEqual((ev[0]["cell_ids"], s[0]["before"], s[0]["own_file"], s[0]["after"]), ("t0,t1", 1, 1, 2))
+        ev, _, s = H.fix_events([], d, T, {"A": row("A", [])}, own={"A": ["t1", "t2"]})
+        self.assertEqual((ev[0]["cell_ids"], ev[0]["cells"]), ("t1", "1/10"))
+
+    def test_report_without_a_patient_file(self):
+        with tempfile.TemporaryDirectory() as r:
+            data, out = os.path.join(r, "web", "data"), os.path.join(r, "stage")
+            for c in T:
+                os.makedirs(os.path.join(data, c))
+                write(os.path.join(data, c, "filtered.events.json"), json.dumps([{"gene": "A", "vartype": "HOMDEL"}]))
+            write(os.path.join(r, "web", "datafiles.json"), json.dumps([{"entry_type": "cell", "patient_id": "P", "pair": c, "clone_id": "Clone 1"} for c in T]))
+            dep = os.path.join(r, "d.tsv")
+            write(dep, "pair\tgene\tcopies\tmin_copies\tusable_kb\n" + "".join(f"{c}\tA\t{x}\t{x}\t50\n" for c, x in zip(T, [0.0] + [1.0] * 9)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                H.main(["--data", data, "--depth", dep, "--out", out])
+            self.assertFalse(os.path.exists(os.path.join(out, "P")))
+            self.assertFalse(os.path.exists(os.path.join(out, "t0")))  # stays as it is
+            self.assertEqual([json.loads(read(os.path.join(out, c, "filtered.events.json"))) for c in T[1:]], [[]] * 9)
 
     def test_main_writes_only_to_staging(self):
         with tempfile.TemporaryDirectory() as r:

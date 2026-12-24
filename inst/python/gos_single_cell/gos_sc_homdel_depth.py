@@ -7,10 +7,14 @@ graph shown next to it. So a deletion is shown in a cell only when the raw reads
 
   copies <  EMPTY (0.25)               deleted
   copies >= PRESENT (0.5)              not deleted, whatever the graph says
-A deletion the graph has is checked on the emptiest 50-kb piece of the gene (min_copies), so a deletion of part of a gene
-stays; one that the graph does not have is added on the whole gene (copies).
+A deletion the graph has is checked on the emptiest full 50-kb piece of the gene, or on the gene itself when it is shorter
+(min_copies), so a deletion of part of a gene stays; one that the graph does not have is added on the whole gene (copies).
   in between, or < MIN_KB readable     no call: never shown as deleted, never counted as "not deleted"
   cell or gene not in the table        not measured: the graph call is left as it is and counted (depth_not_measured_cells)
+
+Every deletion of a cell is decided by that cell's own reads, wherever it is written: a report's patient file and the files of its
+cells can come from different graph versions, so a deletion named only in the cell's own file is tested in the same way, and if the
+reads confirm it, it is written to both. A report without a patient file gets the same rule on the files of its cells.
 
 Deletions the graph does not have are added only when at least RECURRENT (5) cells and RECURRENT_SHARE (10%) of the tumor
 cells of the patient are empty: up to 1.5% of one-copy genes are empty by amplification dropout, and with the 5-cell limit alone that adds
@@ -24,7 +28,7 @@ Input:  --depth   tsv: pair, gene, copies, min_copies, usable_kb  (pair = the ce
 Output: <out>/<report>/filtered.events.json                 HOMDEL rows corrected (cell_ids, n_cells, cells, cell_fraction)
         <out>/<report>/filtered.events.homdel_removed.json  rows that lost every carrier, with the reason
         <out>/_cohort/tsg_loss.json                         code 4 set / cleared by the same rule
-        <out>/homdel_by_depth.tsv                           per report and gene: before, refuted, no call, not measured, added, after
+        <out>/homdel_by_depth.tsv                           per report and gene: before, refuted, no call, not measured, added, own_file, after
 Never writes into --data: --out must be another folder (staging); promotion is a separate, backed-up copy.
 
 usage: gos_sc_homdel_depth.py --data DIR --depth depth.tsv --out STAGING [--patients R ...]
@@ -78,47 +82,66 @@ def deleted_cells(gene_depth, carriers, tumor):
             "no_call": sorted(c for c in done if v[c] is None), "added": sorted(added), "not_measured": sorted(unmeasured)}
 
 
-def fix_events(events, depth, tumor, templates=None, keep_total=False, uncounted=()):
+def is_homdel(e):
+    return str(e.get("vartype")).upper() == "HOMDEL" and bool(e.get("gene"))
+
+
+def own_deletions(gene_depth, cells, carriers=()):
+    """Cells whose own file has the deletion while the patient file does not name them, and whose reads confirm it."""
+    return sorted(c for c in set(cells) - set(carriers) if c in gene_depth and verdict(*gene_depth[c][1:]))
+
+
+def fix_events(events, depth, tumor, templates=None, keep_total=False, uncounted=(), own=None):
     """HOMDEL rows of one report by the rule above. Returns (events, removed rows, summary rows). keep_total: the total of a row stays as it is;
-    uncounted: cells that are neither counted as tumor nor normal."""
-    tumor, templates = set(tumor), templates or {}
+    uncounted: cells that are neither counted as tumor nor normal; own: gene -> cells whose own file has the deletion."""
+    tumor, templates, own = set(tumor), templates or {}, own or {}
     out, removed, summary, seen = [], [], [], set()
+
+    def decide(g, carriers):
+        d = depth.get(g, {})
+        mine = own_deletions(d, own.get(g, ()), carriers)
+        r = deleted_cells(d, list(carriers) + mine, tumor)
+        return dict(r, own_file=mine)
 
     def finish(e, r, before):
         ids = sorted(r["kept"] + r["added"])
         nt = [c for c in ids if c in tumor]
-        summary.append({"gene": e["gene"], "before": before, **{k: sum(c in tumor for c in r[k]) for k in ("refuted", "no_call", "not_measured", "added")}, "after": len(nt),
+        summary.append({"gene": e["gene"], "before": before, **{k: sum(c in tumor for c in r[k]) for k in ("refuted", "no_call", "not_measured", "added", "own_file")}, "after": len(nt),
                         "normal_removed": sum(c not in tumor for c in r["refuted"] + r["no_call"])})
         old = re.search(r"/(\d+)$", str(e.get("cells") or ""))
         total = int(old[1]) if keep_total and before and old and int(old[1]) >= len(nt) else len(tumor)
         return dict(e, cell_ids=",".join(ids), n_cells=len(nt), n_normal_cells=len(set(ids) - tumor - set(uncounted)), cells=f"{len(nt)}/{total}",
                     cell_fraction=round(len(nt) / total, 3) if total else None, homdel_by="read depth",
-                    depth_refuted_cells=len(r["refuted"]), depth_no_call_cells=len(r["no_call"]), depth_added_cells=len(r["added"]),
+                    depth_refuted_cells=len(r["refuted"]), depth_no_call_cells=len(r["no_call"]), depth_added_cells=len(r["added"]) + len(r["own_file"]),
                     depth_not_measured_cells=len(r["not_measured"]))
 
     for e in events:
-        if str(e.get("vartype")).upper() != "HOMDEL" or not e.get("gene"):
+        if not is_homdel(e):
             out.append(e)
             continue
         seen.add(e["gene"])
         car = [c for c in str(e.get("cell_ids") or "").split(",") if c]
-        new = finish(e, deleted_cells(depth.get(e["gene"], {}), car, tumor), len([c for c in car if c in tumor]))
+        new = finish(e, decide(e["gene"], car), len([c for c in car if c in tumor]))
         (out if new["cell_ids"] else removed).append(new)
-    for g, t in templates.items():  # recurrent deletions with no row at all in this report
+    for g, t in templates.items():  # deletions with no row at all in this file: recurrent, or in the file of a cell
         if g not in seen:
-            r = deleted_cells(depth.get(g, {}), [], tumor)
-            if r["added"]:
-                out.append(finish(dict(t, sample=r["added"][0]), r, 0))
+            r = decide(g, [])
+            if r["added"] or r["kept"]:
+                out.append(finish(dict(t, sample=(r["added"] or r["kept"])[0]), r, 0))
     return out, removed, summary
 
 
-def fix_cell(events, cell, patient_events, templates=None):
-    """Rows of one cell's own filtered.events.json: its HOMDEL rows are those of the corrected patient file that name the cell."""
-    is_del = lambda e: str(e.get("vartype")).upper() == "HOMDEL" and e.get("gene")
-    on = [e["gene"] for e in patient_events if is_del(e) and cell in str(e.get("cell_ids") or "").split(",")]
-    out = [e for e in events if not is_del(e) or e["gene"] in on]
-    have = {e["gene"] for e in out if is_del(e)}
-    return out + [dict((templates or {})[g], id=cell, sample=cell) for g in on if g not in have and g in (templates or {})]
+def fix_cell(events, cell, patient_events, depth, templates=None):
+    """Rows of one cell's own filtered.events.json. Its HOMDEL rows are decided by its own reads (verdict on min_copies); a row that was not
+    measured stays. Deletions of the corrected patient file that name the cell and have no row here are added."""
+    def stays(e):
+        d = depth.get(e["gene"], {}).get(cell)
+        return d is None or bool(verdict(*d[1:]))
+
+    named = [e["gene"] for e in patient_events if is_homdel(e) and cell in str(e.get("cell_ids") or "").split(",")]
+    out = [e for e in events if not is_homdel(e) or e["gene"] in named or stays(e)]
+    have = {e["gene"] for e in out if is_homdel(e)}
+    return out + [dict((templates or {})[g], id=cell, sample=cell) for g in named if g not in have and g in (templates or {})]
 
 
 def fix_tsg(patient, depth):
@@ -149,7 +172,7 @@ def main(argv=None):
     depth = read_depth(a.depth)
     known = {c for d in depth.values() for c in d}
     recs = jload(a.data, "..", "datafiles.json")
-    tumor, cells, cell_rows = {}, {}, {}
+    tumor, cell_rows = {}, {}
     owner = {r["pair"]: r["patient_id"] for r in recs if r.get("entry_type") == "cell"}
     for r in recs:
         if r.get("entry_type") == "cell" and not re.search("normal", str(r.get("clone_id") or ""), re.I):
@@ -164,42 +187,54 @@ def main(argv=None):
             listed.setdefault(p, []).append(c)
     every = {p: set(v) for p, v in tumor.items()}
     tumor.update(listed)
-    reports = a.patients or [p for p in tumor if known & set(tumor[p]) and os.path.isfile(os.path.join(a.data, p, "filtered.events.json"))]
-    events = {p: jload(a.data, p, "filtered.events.json") for p in reports}
+    has_file = lambda x: os.path.isfile(os.path.join(a.data, x, "filtered.events.json"))
+    of_report = {}
+    for c, p in owner.items():
+        if has_file(c):
+            of_report.setdefault(p, []).append(c)
+    reports = a.patients or [p for p in tumor if known & set(tumor[p]) and (has_file(p) or p in of_report)]
+    events = {p: jload(a.data, p, "filtered.events.json") if has_file(p) else None for p in reports}
     blank = {"id": None, "alt": 0, "ref": 0, "VAF": None}
     templates = {}
-    for p, ev in events.items():
-        for e in ev:
-            if str(e.get("vartype")).upper() == "HOMDEL" and e.get("gene"):
+    for ev in events.values():
+        for e in ev or []:
+            if is_homdel(e):
                 templates.setdefault(e["gene"], dict({k: v for k, v in e.items() if not k.startswith("cn0_") and k != "broad_cn0"}, **blank))
+    cell_events = {}  # one row per gene as it is written in cell files, from the first file that has it
+    for p in reports:
+        cell_events[p] = {c: jload(a.data, c, "filtered.events.json") for c in sorted(of_report.get(p, []))}
+        for old in cell_events[p].values():
+            for e in old:
+                if is_homdel(e):
+                    cell_rows.setdefault(e["gene"], e)
+    for g, e in cell_rows.items():
+        templates.setdefault(g, dict(e, **blank))
     os.makedirs(os.path.join(a.out, "_cohort"), exist_ok=True)
     with open(os.path.join(a.out, "homdel_by_depth.tsv"), "w", newline="") as fh:
-        w = csv.DictWriter(fh, ["report", "gene", "before", "refuted", "no_call", "not_measured", "added", "after", "normal_removed"], delimiter="\t")
+        w = csv.DictWriter(fh, ["report", "gene", "before", "refuted", "no_call", "not_measured", "added", "own_file", "after", "normal_removed"], delimiter="\t")
         w.writeheader()
         for p in reports:
             if not known & set(tumor.get(p, [])):
                 print(p, "no depth: left as it is")
                 continue
-            ev, gone, summ = fix_events(events[p], depth, tumor[p], {g: dict(t, id=p) for g, t in templates.items()},
-                                       keep_total=bool(counted) and p not in listed, uncounted=every.get(p, set()) - set(tumor.get(p, [])))
-            os.makedirs(os.path.join(a.out, p), exist_ok=True)
-            jdump(ev, a.out, p, "filtered.events.json")
-            jdump(gone, a.out, p, "filtered.events.homdel_removed.json")
+            own = {}
+            for c, old in cell_events[p].items():
+                for e in old:
+                    if is_homdel(e):
+                        own.setdefault(e["gene"], []).append(c)
+            ev, gone, summ = fix_events(events[p] or [], depth, tumor[p], {g: dict(t, id=p) for g, t in templates.items()},
+                                       keep_total=bool(counted) and p not in listed, uncounted=every.get(p, set()) - set(tumor.get(p, [])), own=own)
+            if events[p] is not None:
+                os.makedirs(os.path.join(a.out, p), exist_ok=True)
+                jdump(ev, a.out, p, "filtered.events.json")
+                jdump(gone, a.out, p, "filtered.events.homdel_removed.json")
             w.writerows(dict(s, report=p) for s in summ)
-            for c in sorted(known & {c for c, q in owner.items() if q == p}):
-                if os.path.isfile(os.path.join(a.data, c, "filtered.events.json")):
-                    old = jload(a.data, c, "filtered.events.json")
-                    for e in old:
-                        if str(e.get("vartype")).upper() == "HOMDEL" and e.get("gene"):
-                            cell_rows.setdefault(e["gene"], e)
-                    cells[c] = (old, ev)
-            for c, (old, ev) in cells.items():
-                new = fix_cell(old, c, ev, cell_rows)
+            for c, old in cell_events.pop(p).items():
+                new = fix_cell(old, c, ev, depth, cell_rows)
                 if new != old:
                     os.makedirs(os.path.join(a.out, c), exist_ok=True)
                     jdump(new, a.out, c, "filtered.events.json")
-            cells.clear()
-            print(p, "HOMDEL rows", len(summ), "removed", len(gone))
+            print(p, "HOMDEL rows", len(summ), "removed", len(gone), "" if events[p] is not None else "(no patient file: cell files only)")
     f = os.path.join(a.data, "_cohort", "tsg_loss.json")
     if os.path.isfile(f):
         t = jload(f)
