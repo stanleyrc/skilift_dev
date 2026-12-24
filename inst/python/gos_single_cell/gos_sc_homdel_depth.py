@@ -188,7 +188,8 @@ def fix_events(events, depth, tumor, templates=None, keep_total=False, uncounted
         old = re.search(r"/(\d+)$", str(e.get("cells") or ""))
         total = int(old[1]) if keep_total and before and old and int(old[1]) >= len(nt) else len(tumor)
         e = with_part(e, depth.get(e["gene"], {}), nt)
-        if r["added"] and not r["kept"]:  # the size of the graph's segment was measured in cells that are no longer in the row
+        settled = sum(called(depth.get(e["gene"], {}).get(c)) == "yes" for c in ids)
+        if r["added"] and not r["kept"] or 2 * settled > len(ids):  # not the size of this deletion: measured in cells that left the row, or the ends are known from the reads
             e = {k: v for k, v in e.items() if not k.startswith("cn0_") and k != "broad_cn0"}
         return dict(e, cell_ids=",".join(ids), n_cells=len(nt), n_normal_cells=len(set(ids) - tumor - set(uncounted)), cells=f"{len(nt)}/{total}",
                     cell_fraction=round(len(nt) / total, 3) if total else None, homdel_by="read depth",

@@ -104,6 +104,8 @@ class Rule(unittest.TestCase):
         self.assertEqual((ev["cell_ids"], "broad_cn0" in ev, "cn0_segment_mb_median" in ev), ("t0", False, False))
         d["A"]["t5"] = (0.1, 0.1, 90, None, None, None)
         self.assertTrue(H.fix_events([row("A", ["t5"], **size)], d, T)[0][0]["broad_cn0"])
+        d["A"]["t5"] = (0.1, 0.1, 90, None, None, "yes", "partial, exon 1 of 9")
+        self.assertNotIn("broad_cn0", H.fix_events([row("A", ["t5"], **size)], d, T)[0][0])
 
     def test_empty_piece_past_the_end_of_the_gene_keeps_a_call(self):
         d = {"A": {"t0": (1.0, 0.8, 90, None, 0.1), "t1": (1.0, 0.8, 90, None, 0.4), "t2": (0.0, 0.0, 14, None, 0.0), "t3": (0.0, 0.0, 14, None, None)}}
