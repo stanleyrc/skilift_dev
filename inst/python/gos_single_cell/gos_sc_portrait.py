@@ -364,6 +364,8 @@ def gene_alteration(inp, p, gene, snvs):
     parts, altered = [], False
     hd = next((e for e in inp.events.get(p) or [] if e.get("gene") == gene and str(e.get("vartype")).upper() == "HOMDEL"), {})
     part = f", only part of the gene in {hd['partial_cells']} of them" if hd.get("partial_cells") and len(hd.get("deleted_part", "").split("; ")) > 1 else f", {hd['deleted_part']}" if hd.get("partial_cells") else ""
+    if hd.get("unconfirmed_cells"):
+        part += f", {hd['unconfirmed_cells']} unconfirmed"
     for s in sn:
         altered = True
         parts.append(f"{s['variant']} in {pct(s['frac'])} of cells" if s.get("frac") is not None else f"{s['variant']}")
@@ -529,6 +531,15 @@ def build_checks(inp, mh, p, snvs):
     return checks
 
 
+def depends_on_one_cell(table, alpha=0.05):
+    """A significant 2x2 table [[a, b], [c, d]] (carriers / non-carriers, state / other) that is no longer significant when one cell moves between carriers and non-carriers"""
+    if stats.fisher_exact(table)[1] >= alpha:
+        return False
+    (a, b), (c, d) = table
+    near = ([[a - 1, b], [c + 1, d]], [[a, b - 1], [c, d + 1]], [[a + 1, b], [c - 1, d]], [[a, b + 1], [c, d - 1]])
+    return any(stats.fisher_exact(t)[1] >= alpha for t in near if min(min(r) for r in t) >= 0)
+
+
 def neftel_links(inp, mh):
     """Cohort-level tests of the four Neftel links. Carriers: aligned_trees amp calls; NF1 loss = tsg_loss code 2/4."""
     ev = {"EGFR amp": {}, "PDGFRA amp": {}, "CDK4 amp": {}, "NF1 loss": {}}
@@ -668,6 +679,8 @@ def build(args):
                 v = "consistent" if (mine["p"] < 0.05 and up > 0) else "inconsistent" if (mine["p"] < 0.05 and up < 0) else "not_testable"
                 if v == "not_testable":
                     t += " Not significant in this patient alone (underpowered)."
+                elif depends_on_one_cell(a):
+                    v, t = "not_testable", t + " Not conclusive, depends on one cell."
                 checks[key] = (v, t, {"table": a, "or": mine["or"], "p": mine["p"]}, {"scview": "eventassoc", "evassoc": event.replace(" loss", " homdel")})
             else:
                 checks[key] = ("not_testable", f"underpowered: {mine['n_carriers']} carriers vs {mine['n_noncarriers']} non-carriers with an RNA state (need >= {MIN_GRP} each).", {"n_carriers": mine["n_carriers"], "n_noncarriers": mine["n_noncarriers"]}, {"scview": "eventassoc", "evassoc": event.replace(" loss", " homdel")})

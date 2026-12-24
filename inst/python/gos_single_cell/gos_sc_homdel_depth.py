@@ -11,9 +11,10 @@ A deletion the graph has is checked on the emptiest full 50-kb piece of the gene
 (min_copies), so a deletion of part of a gene stays; the piece may run past the end of the gene when at least 10 readable kb of the gene
 lie in it and are empty too (edge_copies). A deletion that the graph does not have is added on the whole gene (copies), or on a 50-kb
 piece of it that lies in an empty stretch of at least 100 kb (stretch_copies).
-The optional column "call" holds a decision made for the cell with more than the depth of the gene (ends of the empty interval, reads that join them, the same ends in a clade):
+The optional column "call" holds a decision made for the cell with more than the depth of the gene (ends of the empty interval, reads that join them, the same ends in other cells):
 "yes" is written whatever the depth of the gene says, "no" is never written (no call). The optional column "part" names what is lost when it is not the whole gene, e.g.
-"partial, exons 1-29 of 58"; it is shown in the Variant text of the row, with the number of cells.
+"partial, exons 1-29 of 58"; it is shown in the Variant text of the row, with the number of cells. The optional column "alone" is filled when nothing but the depth of
+this one cell supports the deletion (no read joins its ends, no other cell has the same ends): "one cell, unconfirmed" in the Variant text, unconfirmed_cells in the row.
 A copy-number row without a class at graph copy number 0 is a deletion call of the graph like any other: its deleted cells join the HOMDEL row of the gene; cells with one copy
 (PRESENT to ONE copies) stay as a LOSS row (class_by "read depth"), the others leave it.
   in between, or < MIN_KB readable     no call: never shown as deleted, never counted as "not deleted"
@@ -27,7 +28,7 @@ Deletions the graph does not have are added when at least RECURRENT (5) tumor ce
 alone, when at least RECURRENT cells and RECURRENT_SHARE (10%) of the tumor cells of the patient are empty: up to 1.5% of one-copy genes are empty by amplification dropout, and with the 5-cell limit alone that adds
 false deletions in large tumors. 10% is also the limit gOS uses for a strong deletion. The table comes from sc_gene_depth() (R/single-cell-homdel-depth.R).
 
-Input:  --depth   tsv: pair, gene, copies, min_copies, usable_kb[, stretch_copies, edge_copies, call, part]  (pair = the cell id used in the report)
+Input:  --depth   tsv: pair, gene, copies, min_copies, usable_kb[, stretch_copies, edge_copies, call, part, alone]  (pair = the cell id used in the report)
         --data    gOS data dir; --patients report ids (any report, not only the plain patient names)
         --tumor   optional: one cell id per line, the tumor cells to count. Versions of one patient differ in which extra cells they
                   carry; with this list they all give the same count. A report with none of its cells in the list counts its
@@ -68,17 +69,23 @@ def called(d):
 
 
 def with_part(e, d, ids):
-    """The event row e with the lost part of the gene in its Variant text, when it is not the whole gene in every one of the cells ids"""
+    """The event row e with, in its Variant text, the lost part of the gene when it is not the whole gene in every one of the cells ids, and the cells that
+    nothing else supports"""
+    e = {k: v for k, v in e.items() if k not in ("deleted_part", "partial_cells", "unconfirmed_cells")}
     n = {}
     for c in ids:
         t = (d.get(c) or ())[6:7]
         t = t[0] if t and t[0] else None
         n[t] = n.get(t, 0) + 1
     k = sum(v for t, v in n.items() if t)
+    u = sum(bool((d.get(c) or ())[7:8] and d[c][7]) for c in ids)
+    alone = "one cell, unconfirmed" if u == len(ids) == 1 else f"{u} cells, each unconfirmed" if u == len(ids) else f"{u} of {len(ids)} cells unconfirmed"
+    if u:
+        e = dict(e, Variant=f"HOMDEL ({alone})", unconfirmed_cells=u)
     if not k:
         return e
     text = next(iter(n)) if len(n) == 1 else "; ".join(f"{c} cell{'s' if c > 1 else ''}: {t or 'whole gene'}" for t, c in sorted(n.items(), key=lambda x: (-x[1], x[0] or "")))
-    return dict(e, Variant=f"HOMDEL ({text})", deleted_part=text, partial_cells=k)
+    return dict(e, Variant=f"HOMDEL ({text}{'; ' + alone if u else ''})", deleted_part=text, partial_cells=k)
 
 
 def graph_verdict(d):
@@ -103,7 +110,7 @@ def read_depth(path):
     with open(path) as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
             c, m, s, e = (None if r.get(k) in (None, "", "NA") else float(r[k]) for k in ("copies", "min_copies", "stretch_copies", "edge_copies"))
-            out.setdefault(r["gene"], {})[r["pair"]] = (c, c if m is None else m, float(r["usable_kb"] or 0), s, e, r.get("call") or None, r.get("part") or None)
+            out.setdefault(r["gene"], {})[r["pair"]] = (c, c if m is None else m, float(r["usable_kb"] or 0), s, e, r.get("call") or None, r.get("part") or None, r.get("alone") or None)
     return out
 
 
@@ -187,7 +194,7 @@ def fix_events(events, depth, tumor, templates=None, keep_total=False, uncounted
                         "normal_removed": sum(c not in tumor for c in r["refuted"] + r["no_call"])})
         old = re.search(r"/(\d+)$", str(e.get("cells") or ""))
         total = int(old[1]) if keep_total and before and old and int(old[1]) >= len(nt) else len(tumor)
-        e = with_part(e, depth.get(e["gene"], {}), nt)
+        e = with_part(e, depth.get(e["gene"], {}), nt or ids)
         settled = sum(called(depth.get(e["gene"], {}).get(c)) == "yes" for c in ids)
         if r["added"] and not r["kept"] or 2 * settled > len(ids):  # not the size of this deletion: measured in cells that left the row, or the ends are known from the reads
             e = {k: v for k, v in e.items() if not k.startswith("cn0_") and k != "broad_cn0"}
