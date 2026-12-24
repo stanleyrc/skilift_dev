@@ -31,3 +31,25 @@ test_that("sc_gene_depth counts copies from raw reads and says when there is not
     expect_equal(get("loss", "DEAD", "usable_kb"), 0)
     expect_true(is.na(get("loss", "DEAD")))
 })
+
+test_that("sc_gene_depth sees long empty stretches and pieces past the end of a gene", {
+    dir <- tempfile("depth"); dir.create(dir)
+    gr <- GenomicRanges::GRanges(rep("1", 4000), IRanges::IRanges(0:3999 * 1000 + 1, width = 1000)); pos <- GenomicRanges::start(gr)
+    one <- function(name, from, to, base = 2) {
+        cn <- rep(base, length(gr)); for (k in seq_along(from)) cn[pos > from[k] & pos <= to[k]] <- 0
+        x <- gr; x$input.read.counts <- 100 * cn; f <- file.path(dir, paste0(name, ".rds")); saveRDS(x, f)
+        data.table::data.table(pair = name, patient = "P", normal = grepl("^n", name), ploidy = mean(cn), cov = f)
+    }
+    ## gene G: 1.0-1.3 Mb
+    cells <- rbind(one("n1", 0, 0), one("n2", 0, 0), one("long", 1.05e6, 1.2e6), one("short", 1.05e6, 1.125e6), one("past", 1.24e6, 1.4e6),
+                   one("edge", 1.27e6, 1.5e6), one("edge1", 1.302e6, 1.5e6, 1), one("little", 1.294e6, 1.5e6, 1))
+    d <- sc_gene_depth(cells, data.table::data.table(gene = "G", chr = "1", start = 1e6 + 1, end = 1.3e6), cov_col = "cov")
+    data.table::setkey(d, pair)
+    expect_lt(d["long"]$stretch_copies, 0.05)
+    expect_lt(d["short"]$min_copies, 0.05); expect_true(is.na(d["short"]$stretch_copies))   # empty, but only 75 kb
+    expect_lt(d["past"]$stretch_copies, 0.05)                              # 60 kb in the gene, 160 kb in all
+    expect_gt(d["edge"]$min_copies, 0.5); expect_lt(d["edge"]$edge_copies, 0.05); expect_gt(d["edge"]$stretch_copies, 0.5)
+    expect_gt(d["edge1"]$edge_copies, 0.5)                                 # one copy in the gene, the empty stretch is next to it
+    expect_gt(d["little"]$edge_copies, 0.25)                               # 6 kb of the gene are not enough
+    expect_true(is.na(d["n1"]$stretch_copies))
+})

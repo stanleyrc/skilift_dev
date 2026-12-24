@@ -56,6 +56,22 @@ class Rule(unittest.TestCase):
         _, _, s = H.fix_events([row("A", T[:6])], d, T)
         self.assertEqual((s[0]["after"], s[0]["refuted"], s[0]["added"]), (6, 0, 0))
 
+    def test_part_of_a_gene_in_a_long_empty_stretch_is_added_from_five_cells(self):
+        many = [f"m{i}" for i in range(200)]
+        for n, want in ((4, 0), (5, 5)):  # far below 10% of the tumor
+            d = {"A": {c: (0.9, 0.0, 280, 0.0 if i < n else None, None) for i, c in enumerate(many)}, }
+            ev, _, s = H.fix_events([], d, many, {"A": row("A", [])})
+            self.assertEqual(sum(e["n_cells"] for e in ev), want)
+        ev, _, s = H.fix_events([row("A", ["m0", "m9"])], d, many)  # with a row: m0 counts to the five, m9 stays on min_copies
+        self.assertEqual((ev[0]["n_cells"], s[0]["added"]), (6, 4))
+        self.assertEqual(H.fix_events([], {"A": {c: (0.9, 0.0, 280, 0.3, 0.0) for c in many}}, many, {"A": row("A", [])})[0], [])  # not empty; an edge piece never adds
+
+    def test_empty_piece_past_the_end_of_the_gene_keeps_a_call(self):
+        d = {"A": {"t0": (1.0, 0.8, 90, None, 0.1), "t1": (1.0, 0.8, 90, None, 0.4), "t2": (0.0, 0.0, 14, None, 0.0), "t3": (0.0, 0.0, 14, None, None)}}
+        ev, _, s = H.fix_events([row("A", T[:4])], d, T)
+        self.assertEqual((ev[0]["cell_ids"], s[0]["refuted"], s[0]["no_call"]), ("t0,t2", 1, 1))
+        self.assertEqual(H.fix_cell([{"gene": "A", "vartype": "HOMDEL"}], "t0", [], d), [{"gene": "A", "vartype": "HOMDEL"}])
+
     def test_new_row_and_other_rows(self):
         amp = {"gene": "B", "vartype": "AMP", "cell_ids": "t1"}
         ev, _, _ = H.fix_events([amp], {"A": flat(0.0)}, T, {"A": row("A", [], role="x")})

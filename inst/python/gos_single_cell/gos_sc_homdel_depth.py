@@ -8,7 +8,9 @@ graph shown next to it. So a deletion is shown in a cell only when the raw reads
   copies <  EMPTY (0.25)               deleted
   copies >= PRESENT (0.5)              not deleted, whatever the graph says
 A deletion the graph has is checked on the emptiest full 50-kb piece of the gene, or on the gene itself when it is shorter
-(min_copies), so a deletion of part of a gene stays; one that the graph does not have is added on the whole gene (copies).
+(min_copies), so a deletion of part of a gene stays; the piece may run past the end of the gene when at least 10 readable kb of the gene
+lie in it and are empty too (edge_copies). A deletion that the graph does not have is added on the whole gene (copies), or on a 50-kb
+piece of it that lies in an empty stretch of at least 100 kb (stretch_copies).
   in between, or < MIN_KB readable     no call: never shown as deleted, never counted as "not deleted"
   cell or gene not in the table        not measured: the graph call is left as it is and counted (depth_not_measured_cells)
 
@@ -16,11 +18,11 @@ Every deletion of a cell is decided by that cell's own reads, wherever it is wri
 cells can come from different graph versions, so a deletion named only in the cell's own file is tested in the same way, and if the
 reads confirm it, it is written to both. A report without a patient file gets the same rule on the files of its cells.
 
-Deletions the graph does not have are added only when at least RECURRENT (5) cells and RECURRENT_SHARE (10%) of the tumor
-cells of the patient are empty: up to 1.5% of one-copy genes are empty by amplification dropout, and with the 5-cell limit alone that adds
+Deletions the graph does not have are added when at least RECURRENT (5) tumor cells have the long empty stretch, or, on the whole gene
+alone, when at least RECURRENT cells and RECURRENT_SHARE (10%) of the tumor cells of the patient are empty: up to 1.5% of one-copy genes are empty by amplification dropout, and with the 5-cell limit alone that adds
 false deletions in large tumors. 10% is also the limit gOS uses for a strong deletion. The table comes from sc_gene_depth() (R/single-cell-homdel-depth.R).
 
-Input:  --depth   tsv: pair, gene, copies, min_copies, usable_kb  (pair = the cell id used in the report)
+Input:  --depth   tsv: pair, gene, copies, min_copies, usable_kb[, stretch_copies, edge_copies]  (pair = the cell id used in the report)
         --data    gOS data dir; --patients report ids (any report, not only the plain patient names)
         --tumor   optional: one cell id per line, the tumor cells to count. Versions of one patient differ in which extra cells they
                   carry; with this list they all give the same count. A report with none of its cells in the list counts its
@@ -50,6 +52,15 @@ def verdict(copies, usable_kb):
     return True if copies < EMPTY else False if copies >= PRESENT else None
 
 
+def is_empty(copies):
+    return copies is not None and copies == copies and copies < EMPTY
+
+
+def graph_verdict(d):
+    """verdict() on a deletion the graph has. d: (copies, min_copies, usable_kb[, stretch_copies, edge_copies]) of one cell and gene"""
+    return True if len(d) > 4 and is_empty(d[4]) else verdict(d[1], d[2])
+
+
 def jload(*path):
     with open(os.path.join(*path)) as fh:
         return json.load(fh)
@@ -64,19 +75,22 @@ def read_depth(path):
     out = {}
     with open(path) as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
-            c, m = (None if r[k] in ("", "NA") else float(r[k]) for k in ("copies", "min_copies"))
-            out.setdefault(r["gene"], {})[r["pair"]] = (c, c if m is None else m, float(r["usable_kb"] or 0))
+            c, m, s, e = (None if r.get(k) in (None, "", "NA") else float(r[k]) for k in ("copies", "min_copies", "stretch_copies", "edge_copies"))
+            out.setdefault(r["gene"], {})[r["pair"]] = (c, c if m is None else m, float(r["usable_kb"] or 0), s, e)
     return out
 
 
 def deleted_cells(gene_depth, carriers, tumor):
-    """Carriers of a homozygous deletion of one gene. gene_depth: cell -> (copies, min_copies, usable_kb); carriers: cells of the graph
+    """Carriers of a homozygous deletion of one gene. gene_depth: cell -> (copies, min_copies, usable_kb[, stretch_copies, edge_copies]); carriers: cells of the graph
     call; tumor: tumor cells of the report. Returns dict(kept, refuted, no_call, added, not_measured), sorted lists; kept includes not_measured."""
     done = {c for c in carriers if c in gene_depth}  # a cell or gene that is not in the table was not measured: left as it is
-    v = {c: verdict(*gene_depth[c][1:]) for c in done}
+    v = {c: graph_verdict(gene_depth[c]) for c in done}
     measured = [c for c in tumor if c in gene_depth]
     empty = {c for c in measured if verdict(gene_depth[c][0], gene_depth[c][2])}
     added = empty - set(carriers) if len(empty) >= max(RECURRENT, RECURRENT_SHARE * len(measured)) else set()
+    long = {c for c in measured if len(gene_depth[c]) > 3 and is_empty(gene_depth[c][3])}  # part of the gene, in a long empty stretch
+    if len(long) >= RECURRENT:
+        added |= long - set(carriers)
     unmeasured = set(carriers) - done
     return {"kept": sorted(unmeasured | {c for c in done if v[c]}), "refuted": sorted(c for c in done if v[c] is False),
             "no_call": sorted(c for c in done if v[c] is None), "added": sorted(added), "not_measured": sorted(unmeasured)}
@@ -88,7 +102,7 @@ def is_homdel(e):
 
 def own_deletions(gene_depth, cells, carriers=()):
     """Cells whose own file has the deletion while the patient file does not name them, and whose reads confirm it."""
-    return sorted(c for c in set(cells) - set(carriers) if c in gene_depth and verdict(*gene_depth[c][1:]))
+    return sorted(c for c in set(cells) - set(carriers) if c in gene_depth and graph_verdict(gene_depth[c]))
 
 
 def fix_events(events, depth, tumor, templates=None, keep_total=False, uncounted=(), own=None):
@@ -136,7 +150,7 @@ def fix_cell(events, cell, patient_events, depth, templates=None):
     measured stays. Deletions of the corrected patient file that name the cell and have no row here are added."""
     def stays(e):
         d = depth.get(e["gene"], {}).get(cell)
-        return d is None or bool(verdict(*d[1:]))
+        return d is None or bool(graph_verdict(d))
 
     named = [e["gene"] for e in patient_events if is_homdel(e) and cell in str(e.get("cell_ids") or "").split(",")]
     out = [e for e in events if not is_homdel(e) or e["gene"] in named or stays(e)]
