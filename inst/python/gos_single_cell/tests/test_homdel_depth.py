@@ -66,6 +66,12 @@ class Rule(unittest.TestCase):
         self.assertEqual((ev[0]["n_cells"], s[0]["added"]), (6, 4))
         self.assertEqual(H.fix_events([], {"A": {c: (0.9, 0.0, 280, 0.3, 0.0) for c in many}}, many, {"A": row("A", [])})[0], [])  # not empty; an edge piece never adds
 
+    def test_columns_of_the_depth_table(self):
+        with tempfile.TemporaryDirectory() as r:
+            f = os.path.join(r, "d.tsv")
+            write(f, "pair\tgene\tcopies\tmin_copies\tusable_kb\tstretch_copies\tedge_copies\na\tA\t1\t0.9\t90\t\t0.1\nb\tA\t1\t0.9\t90\t0.05\t\nc\tA\t1\t0.9\t90\t\t\n")
+            self.assertEqual(H.read_depth(f)["A"], {"a": (1, .9, 90, None, .1), "b": (1, .9, 90, .05, None), "c": (1, .9, 90, None, None)})
+
     def test_empty_piece_past_the_end_of_the_gene_keeps_a_call(self):
         d = {"A": {"t0": (1.0, 0.8, 90, None, 0.1), "t1": (1.0, 0.8, 90, None, 0.4), "t2": (0.0, 0.0, 14, None, 0.0), "t3": (0.0, 0.0, 14, None, None)}}
         ev, _, s = H.fix_events([row("A", T[:4])], d, T)

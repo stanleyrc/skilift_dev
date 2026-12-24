@@ -11,6 +11,8 @@ A deletion the graph has is checked on the emptiest full 50-kb piece of the gene
 (min_copies), so a deletion of part of a gene stays; the piece may run past the end of the gene when at least 10 readable kb of the gene
 lie in it and are empty too (edge_copies). A deletion that the graph does not have is added on the whole gene (copies), or on a 50-kb
 piece of it that lies in an empty stretch of at least 100 kb (stretch_copies).
+The last two columns are meant for cells without heavy amplification dropout, where empty stretches of 100 kb are common: leave them empty for a cell with
+more than 20 such stretches in its whole genome (the limit comes from normal cells). Without them the older rule applies.
   in between, or < MIN_KB readable     no call: never shown as deleted, never counted as "not deleted"
   cell or gene not in the table        not measured: the graph call is left as it is and counted (depth_not_measured_cells)
 
