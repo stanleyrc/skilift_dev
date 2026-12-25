@@ -92,9 +92,9 @@ class Rule(unittest.TestCase):
         a = {"gene": "A", "vartype": "HOMDEL", "Variant": "HOMDEL"}
         d = {"t0": cell(U), "t1": cell(U), "t2": cell(R, True), "t3": cell(U, part=P), "t4": cell(S), "t5": cell(S, part=P), "t6": cell(R, True, P), "n1": cell(U)}
         got = lambda *ids: H.fix_events([row("A", list(ids), cells="1/50")], {"A": {c: d[c] for c in ids}}, T)[0][0]
-        for ids, want in ((["t0"], "one cell, unconfirmed"), (["n1"], "one cell, unconfirmed"), (["t0", "t1"], "2 cells, each unconfirmed"), (["t2"], R), (["t6"], P + ", " + R),
-                          (["t3"], P + ", one cell, unconfirmed"), (["t0", "t2"], "1 cell: whole gene, " + R + "; 1 cell: whole gene, unconfirmed"),
-                          (["t0", "t1", "t5"], "2 cells: whole gene, each unconfirmed; 1 cell: " + P + ", " + S)):
+        for ids, want in ((["t0"], "one cell, unconfirmed"), (["n1"], "one cell, unconfirmed"), (["t0", "t1"], "2 cells, each unconfirmed"), (["t2"], R), (["t6"], R + ", " + P),
+                          (["t3"], "one cell, unconfirmed, " + P), (["t0", "t2"], "1 cell: " + R + ", whole gene; 1 cell: unconfirmed, whole gene"),
+                          (["t0", "t1", "t5"], "2 cells: each unconfirmed, whole gene; 1 cell: " + S + ", " + P)):
             self.assertEqual(got(*ids)["Variant"], f"HOMDEL ({want})")
         self.assertEqual([got(*i)["headline_cells"] for i in (["t0"], ["t2"], ["t4", "t2"])], [0, 1, 1])
         self.assertEqual((got("t0", "t1", "t2")["unconfirmed_cells"], got("t3", "t2")["partial_cells"]), (2, 1))

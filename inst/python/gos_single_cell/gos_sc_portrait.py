@@ -376,7 +376,7 @@ def gene_alteration(inp, p, gene, snvs):
         n_hom = None
     parts, altered = [], False
     hd = next((e for e in inp.events.get(p) or [] if e.get("gene") == gene and str(e.get("vartype")).upper() == "HOMDEL"), {})
-    part = f", only part of the gene in {hd['partial_cells']} of them" if hd.get("partial_cells") and len(hd.get("deleted_part", "").split("; ")) > 1 else f", {hd['deleted_part']}" if hd.get("partial_cells") else ""
+    part = f", only part of the gene in {'all' if hd['partial_cells'] == hd.get('n_cells') else hd['partial_cells']} of them" if hd.get("partial_cells") and len(hd.get("deleted_part", "").split("; ")) > 1 else f", {hd['deleted_part']}" if hd.get("partial_cells") else ""
     for s in sn:
         altered = True
         parts.append(f"{s['variant']} in {pct(s['frac'])} of cells" if s.get("frac") is not None else f"{s['variant']}")

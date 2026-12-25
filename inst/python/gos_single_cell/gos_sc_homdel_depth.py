@@ -76,7 +76,7 @@ PART_FIELDS = ("deleted_part", "partial_cells", "unconfirmed_cells", "headline_c
 def group_text(part, support, n, only):
     """One group of n cells with the same lost part and support; only: the row has no other group"""
     alone = support == "one cell"
-    words = [part or (None if only else "whole gene"), ("one cell, unconfirmed" if n == 1 else f"{n} cells, each unconfirmed") if alone and only else ("unconfirmed" if n == 1 else "each unconfirmed") if alone else support or None]
+    words = [("one cell, unconfirmed" if n == 1 else f"{n} cells, each unconfirmed") if alone and only else ("unconfirmed" if n == 1 else "each unconfirmed") if alone else support or None, part or (None if only else "whole gene")]  # support first: the table of gOS cuts long texts
     return ("" if only else f"{n} cell{'s' if n > 1 else ''}: ") + ", ".join(w for w in words if w)
 
 
