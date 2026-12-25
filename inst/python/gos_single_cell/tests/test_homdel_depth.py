@@ -99,6 +99,9 @@ class Rule(unittest.TestCase):
         self.assertEqual([got(*i)["headline_cells"] for i in (["t0"], ["t2"], ["t4", "t2"])], [0, 1, 1])
         self.assertEqual((got("t0", "t1", "t2")["unconfirmed_cells"], got("t3", "t2")["partial_cells"]), (2, 1))
         self.assertIsNone(H.headline_row(got("t0", "t4")))
+        linked = "reads link the ends, not as a simple deletion, one cell, unconfirmed"
+        e = H.fix_events([row("A", ["t0"])], {"A": {"t0": cell(linked)}}, T)[0][0]
+        self.assertEqual((e["Variant"], e["unconfirmed_cells"], e["headline_cells"]), (f"HOMDEL ({linked})", 1, 0))
         self.assertEqual(H.headline_row(got("t2")), got("t2"))
         h = H.headline_row(got("t0", "t2", "t5", "t6"))
         self.assertEqual((h["cell_ids"], h["n_cells"], h["cells"], h["deleted_part"], h["partial_cells"], "unconfirmed_cells" in h), ("t2,t6", 2, "2/10", "1 cell: whole gene; 1 cell: partial, exon 1 of 9", 1, False))
@@ -106,6 +109,8 @@ class Rule(unittest.TestCase):
         self.assertEqual(H.headline_rows([amp, old, got("t0")]), [amp, old])
         self.assertNotIn("headline_cells", H.fix_events([row("A", ["t0"])], {"A": {"t0": (0.0, 0.0, 90)}}, T)[0][0])
         self.assertEqual(H.fix_events([row("A", ["t2", "t9"])], {"A": {"t2": d["t2"]}}, T)[0][0]["headline_cells"], 1)  # a cell that was not measured has no support
+        self.assertEqual(H.fix_events([row("A", ["t2", "t9"])], {"A": {"t2": d["t2"]}}, T)[0][0]["Variant"], f"HOMDEL (1 cell: {R}, whole gene; 1 cell: not measured, whole gene)")
+        self.assertEqual(H.fix_cell([a], "t9", [], {"A": {"t2": d["t2"]}})[0]["Variant"], "HOMDEL (not measured)")
         self.assertEqual([H.fix_cell([a], c, [row("A", ["t0", "t2"])], {"A": d})[0]["Variant"] for c in ("t0", "t2")], ["HOMDEL (one cell, unconfirmed)", f"HOMDEL ({R})"])
 
     def test_row_without_a_class(self):

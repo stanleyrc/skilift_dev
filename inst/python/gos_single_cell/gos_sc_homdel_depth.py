@@ -14,8 +14,8 @@ piece of it that lies in an empty stretch of at least 100 kb (stretch_copies).
 The optional column "call" holds a decision made for the cell with more than the depth of the gene (ends of the empty interval, reads that join them, the same ends in other cells):
 "yes" is written whatever the depth of the gene says, "no" is never written (no call). The optional column "part" names what is lost when it is not the whole gene, e.g.
 "partial, exons 1-29 of 58"; it is shown in the Variant text of the row, with the number of cells. The optional column "support" says what
-supports the deletion besides the depth of the cell, and is shown there too: "ends joined by reads", "same ends in n cells, no reads join them", or "one cell" when there
-is nothing else (shown as "one cell, unconfirmed", counted in unconfirmed_cells). The optional column "headline" is 1 when the support is enough for a headline or a driver
+supports the deletion besides the depth of the cell, and is shown there too: "ends joined by reads", "same ends in n cells, no reads join them", "reads link the ends, not as a simple deletion", or "one cell" when there
+is nothing else (shown as "one cell, unconfirmed", counted in unconfirmed_cells). A cell that is not in the table is shown as "not measured". The optional column "headline" is 1 when the support is enough for a headline or a driver
 sentence: headline_cells in the row; headline_row() gives the row that such a sentence may use.
 A copy-number row without a class at graph copy number 0 is a deletion call of the graph like any other: its deleted cells join the HOMDEL row of the gene; cells with one copy
 (PRESENT to ONE copies) stay as a LOSS row (class_by "read depth"), the others leave it.
@@ -97,7 +97,8 @@ def with_part(e, d, ids):
     e = {k: v for k, v in e.items() if k not in PART_FIELDS}
     col = lambda c, i: (d.get(c) or ())[i:i + 1]
     part = {c: (col(c, 6) or (None,))[0] or None for c in ids}
-    support = {c: (col(c, 7) or (None,))[0] or None for c in ids}
+    known = any(len(v) > 7 and v[7] is not None for v in d.values())
+    support = {c: "not measured" if known and c not in d else (col(c, 7) or (None,))[0] or None for c in ids}
     groups = {}
     for c in ids:
         groups[(part[c], support[c])] = groups.get((part[c], support[c]), 0) + 1
@@ -107,9 +108,10 @@ def with_part(e, d, ids):
     text, k = lost_part(part.values())
     if k:
         e.update(deleted_part=text, partial_cells=k)
-    if sum(s == "one cell" for s in support.values()):
-        e["unconfirmed_cells"] = sum(s == "one cell" for s in support.values())
-    if any(len(v) > 7 and v[7] is not None for v in d.values()):
+    alone = sum(s == "one cell" or str(s).endswith("one cell, unconfirmed") for s in support.values())
+    if alone:
+        e["unconfirmed_cells"] = alone
+    if known:
         good = [c for c in ids if (col(c, 8) or (False,))[0]]
         e["headline_cells"] = len(good)
         if 0 < len(good) < len(ids):
